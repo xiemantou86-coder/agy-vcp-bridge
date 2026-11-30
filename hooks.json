@@ -1,0 +1,11 @@
+{
+  "vcp-passive-memory-recall": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/vcp_memory_recall_hook.cjs",
+        "timeout": 12
+      }
+    ]
+  }
+}

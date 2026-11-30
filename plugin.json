@@ -1,0 +1,21 @@
+{
+  "name": "vcp-bridge",
+  "displayName": "VCP Bridge (VCP 生态互联与状态面板)",
+  "version": "1.0.0",
+  "description": "通过标准本地 stdio MCP 与 PreInvocation Hook 连接本机 VCP 生态（VCPToolBox / VCPChat）：提供实时状态监控与收件箱面板（MCP App）、RiverMemo V5 语义与全文只读记忆检索、被动记忆召回 Hook、VCPChat 话题只读查看以及安全的 DailyNote / 插件调用指南。",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "xiemantou86-coder",
+    "url": "https://github.com/xiemantou86-coder"
+  },
+  "homepage": "https://github.com/xiemantou86-coder/agy-vcp-bridge",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiemantou86-coder/agy-vcp-bridge"
+  },
+  "suggestedPrompts": [
+    "打开 VCP 状态监控面板，查看本机 VCP 服务连接和调用时间线",
+    "在 VCP 记忆库里检索与当前任务相关的历史笔记",
+    "查看 VCPChat 中已配置的智能体与最近话题记录"
+  ]
+}

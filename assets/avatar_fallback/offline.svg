@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="188" height="188" viewBox="0 0 188 188" fill="none">
+  <defs>
+    <radialGradient id="offGlow" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#FB7185" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#64748B" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <circle cx="94" cy="94" r="80" fill="url(#offGlow)" />
+  <circle cx="94" cy="94" r="56" fill="#1B1D27" stroke="#64748B" stroke-width="4" stroke-dasharray="10 6" />
+  <path d="M60 108C74 96 114 96 128 108" stroke="#64748B" stroke-width="4.5" stroke-linecap="round" />
+  <path d="M72 84H84" stroke="#94A3B8" stroke-width="3.5" stroke-linecap="round" />
+  <path d="M104 84H116" stroke="#94A3B8" stroke-width="3.5" stroke-linecap="round" />
+  <circle cx="136" cy="52" r="10" fill="#1B1D27" stroke="#FB7185" stroke-width="3" />
+  <path d="M132 48L140 56M140 48L132 56" stroke="#FB7185" stroke-width="2.5" stroke-linecap="round" />
+</svg>

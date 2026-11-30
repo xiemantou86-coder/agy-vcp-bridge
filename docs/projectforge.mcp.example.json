@@ -1,0 +1,21 @@
+{
+  "_comment": "可选参考：如果你同时使用 VCPChat 官方 ProjectForge/mcpbridge，可参考此片段将 vcp-projectforge 合并到插件的 mcp_config.json（请替换为你的真实路径与 Key，切勿提交到公开仓库）。",
+  "mcpServers": {
+    "vcp": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/vcp_bridge_mcp.bundle.cjs"]
+    },
+    "vcp-projectforge": {
+      "command": "node",
+      "args": ["<YOUR_VCPCHAT_DIR>/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/index.js"],
+      "env": {
+        "FORGE_DB": "<YOUR_VCPCHAT_APPDATA_DIR>/ProjectForge/mcp-projectforge.db",
+        "VCP_API_URL": "http://127.0.0.1:6005",
+        "VCP_API_KEY": "<YOUR_VCP_API_KEY>",
+        "FORGE_AGENT": "Antigravity",
+        "FORGE_ENABLE_EVAL": "false",
+        "FORGE_ENABLE_PURGE": "false"
+      }
+    }
+  }
+}

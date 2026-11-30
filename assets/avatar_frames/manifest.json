@@ -1,0 +1,11 @@
+{
+  "fps": {
+    "idle": 10,
+    "working": 10,
+    "working_write": 10,
+    "working_laptop": 10,
+    "offline": 6
+  },
+  "playback": "pingpong",
+  "fit": "contain"
+}

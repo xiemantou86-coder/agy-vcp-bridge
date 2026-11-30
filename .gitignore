@@ -1,0 +1,10 @@
+node_modules/
+server/node_modules/
+.env
+*.env
+*.log
+*.jsonl
+*.tmp
+rivermemo_read_token.txt
+.DS_Store
+Thumbs.db

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "vcp": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/vcp_bridge_mcp.bundle.cjs"]
+    }
+  }
+}
