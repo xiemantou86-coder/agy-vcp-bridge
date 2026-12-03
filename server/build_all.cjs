@@ -129,6 +129,7 @@ async function buildUi() {
       <div class="inbox-route-bar full-only">
         <span class="route-label">📍 本窗:</span>
         <div class="btn-group route-pills" id="routePills"></div>
+        <button class="btn mini-btn" id="btnFullSyncConvs" type="button" title="从 Antigravity 同步最新对话列表">🔄 刷新</button>
         <button class="btn" id="btnSetDefaultConv" type="button" title="将当前绑定会话设为默认收信窗口">⭐ 设为默认</button>
         <button class="btn" id="btnLockDefaultConv" type="button" title="锁定/解锁默认收信窗口，防止副窗误抢">🔓 未锁定</button>
       </div>
@@ -142,8 +143,19 @@ async function buildUi() {
         </div>
       </div>
       <div class="pane-route-drawer pane-only" id="paneRouteDrawer" hidden>
-        <div class="btn-group route-pills" id="paneRoutePills"></div>
-        <div class="pane-route-hint">全局默认锁与自动转交请在左侧「VCP 状态监控」完整页调整</div>
+        <div class="pane-route-tools">
+          <div class="btn-group route-pills" id="paneRoutePills"></div>
+          <div class="btn-group pane-route-actions">
+            <button class="btn mini-btn" id="btnPaneSyncConvs" type="button" title="从 Antigravity 同步最新对话列表">🔄 刷新</button>
+            <button class="btn mini-btn" id="btnPaneAddConvToggle" type="button" title="手动添加或重命名会话绑定">＋ 添加</button>
+          </div>
+        </div>
+        <form class="pane-add-form" id="paneAddConvForm" hidden>
+          <input class="pane-add-input" id="inpPaneConvId" type="text" placeholder="会话 ID（如 8 位前缀或 UUID）" />
+          <input class="pane-add-input" id="inpPaneConvTitle" type="text" placeholder="显示名称" />
+          <button class="btn mini-btn primary" id="btnPaneAddConvSave" type="submit">保存</button>
+        </form>
+        <div class="pane-route-hint">新开对话发首条消息或点刷新会自动同步；默认锁与自动转交请在左侧「VCP 状态监控」完整页调整</div>
       </div>
 
       <div class="inbox-notice" id="inboxNotice" hidden></div>

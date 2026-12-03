@@ -8,10 +8,13 @@ const crypto = require('node:crypto');
 
 const { readUserConfig, loadRiverMemoToken } = require('../server/vcp_config.cjs');
 const { createHookConfigStore } = require('../server/vcp_hook_config.cjs');
+const { createVcpInbox } = require('../server/vcp_inbox.cjs');
 const telemetry = require('../server/vcp_activity_telemetry.cjs');
 
 const DEDUP_FILE = process.env.VCP_HOOK_DEDUP_FILE || path.join(os.tmpdir(), 'vcp-agy-recall-dedup.json');
 const COOLDOWN_FILE = process.env.VCP_HOOK_COOLDOWN_FILE || path.join(os.tmpdir(), 'vcp-agy-recall-cooldown.json');
+const CONV_SYNC_FILE = process.env.VCP_HOOK_CONV_SYNC_FILE || path.join(os.tmpdir(), 'vcp-agy-conv-sync.json');
+const CONV_SYNC_INTERVAL_MS = 15 * 1000;
 const DEDUP_TTL_MS = 10 * 60 * 1000;
 const DEDUP_MAX_ENTRIES = 60;
 const COOLDOWN_MS = 30 * 1000;
@@ -232,6 +235,45 @@ async function readStdin(timeoutMs = 2000) {
   });
 }
 
+async function autoSyncActiveConversation(payload) {
+  try {
+    const convId = typeof payload?.conversationId === 'string' ? payload.conversationId.trim() : '';
+    const now = Date.now();
+    const cache = readJsonSafe(CONV_SYNC_FILE);
+    const lastSyncAt = Number(cache?.lastSyncAt || 0);
+    const knownIds = Array.isArray(cache?.knownIds) ? cache.knownIds : [];
+    const lastActiveId = typeof cache?.lastActiveId === 'string' ? cache.lastActiveId : '';
+    const needFullSync = (convId.length >= 4 && !knownIds.includes(convId))
+      || (now - lastSyncAt) >= CONV_SYNC_INTERVAL_MS;
+    const needActiveRecord = convId.length >= 4 && lastActiveId !== convId;
+    if (!needFullSync && !needActiveRecord) return;
+
+    const inbox = createVcpInbox({ watch: false });
+    let finalKnown = inbox.readConfig().knownConversations || [];
+    let nextLastSyncAt = lastSyncAt;
+    if (needFullSync) {
+      const res = await inbox.syncFromAntigravityServer({ pageSize: 15, timeoutMs: 600 });
+      if (res?.config?.knownConversations) finalKnown = res.config.knownConversations;
+      nextLastSyncAt = Date.now();
+    }
+    if (convId.length >= 4) {
+      const existing = finalKnown.find((c) => c.id === convId);
+      let title = existing?.title || '';
+      if (!title) {
+        const cleanPreview = normalizePrompt(payload.lastUserInput || '', 24);
+        title = cleanPreview && !cleanPreview.startsWith('/') ? cleanPreview.slice(0, 18) : convId.slice(0, 8);
+      }
+      const rec = inbox.recordActiveConversation({ conversationId: convId, conversationTitle: title });
+      if (rec?.config?.knownConversations) finalKnown = rec.config.knownConversations;
+    }
+    writeJsonSafe(CONV_SYNC_FILE, {
+      lastSyncAt: nextLastSyncAt,
+      lastActiveId: convId || lastActiveId,
+      knownIds: finalKnown.map((c) => c.id).slice(0, 30),
+    });
+  } catch {}
+}
+
 async function main() {
   const watchdog = setTimeout(() => silentExit(), 9500);
   watchdog.unref();
@@ -245,6 +287,8 @@ async function main() {
   }
   if (!payload || typeof payload !== 'object') return silentExit();
   if (payload.hookEventName && payload.hookEventName !== 'PreInvocation') return silentExit();
+
+  await autoSyncActiveConversation(payload);
 
   const userCfg = readUserConfig();
   const hookCfg = createHookConfigStore().readConfig();

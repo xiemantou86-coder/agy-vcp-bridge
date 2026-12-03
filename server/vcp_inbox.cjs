@@ -127,10 +127,16 @@ function createVcpInbox(options = {}) {
           : [];
         const defId = sanitizeConversationId(parsed?.defaultConversationId || '');
         const cleanDefId = defId && defId !== 'new' ? defId : '';
+        const lastActiveId = sanitizeConversationId(parsed?.lastActiveConversationId || '');
+        const cleanLastActiveId = lastActiveId && lastActiveId !== 'new' ? lastActiveId : '';
+        const lastActiveTitle = clampText(parsed?.lastActiveConversationTitle || '', 60);
         return {
           autoForward: typeof parsed?.autoForward === 'boolean' ? parsed.autoForward : true,
           defaultConversationId: cleanDefId,
           defaultLocked: Boolean(cleanDefId && parsed?.defaultLocked),
+          lastActiveConversationId: cleanLastActiveId,
+          lastActiveConversationTitle: lastActiveTitle,
+          lastActiveAt: Number(parsed?.lastActiveAt || 0) || null,
           knownConversations,
           updatedAt: parsed?.updatedAt || null,
         };
@@ -140,6 +146,9 @@ function createVcpInbox(options = {}) {
       autoForward: true,
       defaultConversationId: '',
       defaultLocked: false,
+      lastActiveConversationId: '',
+      lastActiveConversationTitle: '',
+      lastActiveAt: null,
       knownConversations: [],
       updatedAt: null,
     };
@@ -187,6 +196,96 @@ function createVcpInbox(options = {}) {
     const { list, changed } = upsertKnownList(cur.knownConversations, cleanId, conversationTitle);
     const next = changed ? writeConfig({ ...cur, knownConversations: list, updatedAt: Date.now() }) : cur;
     return { ok: true, config: next };
+  }
+
+  function recordActiveConversation({ conversationId, conversationTitle = '' } = {}) {
+    const cur = readConfig();
+    const cleanId = sanitizeConversationId(conversationId);
+    if (!cleanId || cleanId === 'new') return { ok: false, config: cur };
+    const { list, changed: listChanged } = upsertKnownList(cur.knownConversations, cleanId, conversationTitle);
+    const knownMatch = list.find((c) => c.id === cleanId);
+    const resolvedTitle = clampText(conversationTitle || knownMatch?.title || cleanId.slice(0, 8), 60);
+    const changed = listChanged
+      || cur.lastActiveConversationId !== cleanId
+      || (resolvedTitle && cur.lastActiveConversationTitle !== resolvedTitle);
+    const next = changed
+      ? writeConfig({
+          ...cur,
+          knownConversations: list,
+          lastActiveConversationId: cleanId,
+          lastActiveConversationTitle: resolvedTitle,
+          lastActiveAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      : cur;
+    return {
+      ok: true,
+      lastActiveConversationId: cleanId,
+      lastActiveConversationTitle: resolvedTitle,
+      config: next,
+    };
+  }
+
+  function syncKnownConversations(entries = []) {
+    const cur = readConfig();
+    const seen = new Set();
+    const nextList = [];
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const id = sanitizeConversationId(entry?.id || '');
+      if (!id || id === 'new' || seen.has(id)) continue;
+      seen.add(id);
+      nextList.push({ id, title: clampText(entry?.title || id.slice(0, 8), 60) });
+    }
+    for (const existing of cur.knownConversations || []) {
+      if (!existing?.id || seen.has(existing.id)) continue;
+      seen.add(existing.id);
+      nextList.push({ id: existing.id, title: clampText(existing.title || existing.id.slice(0, 8), 60) });
+    }
+    let bounded = nextList.slice(0, 30);
+    if (cur.defaultConversationId && !bounded.some((c) => c.id === cur.defaultConversationId)) {
+      const defEntry = (cur.knownConversations || []).find((c) => c.id === cur.defaultConversationId)
+        || { id: cur.defaultConversationId, title: cur.defaultConversationId.slice(0, 8) };
+      bounded = [...bounded.slice(0, 29), defEntry];
+    }
+    const changed = JSON.stringify(bounded) !== JSON.stringify(cur.knownConversations || []);
+    const next = changed ? writeConfig({ ...cur, knownConversations: bounded, updatedAt: Date.now() }) : cur;
+    return { ok: true, changed, count: bounded.length, config: next };
+  }
+
+  async function syncFromAntigravityServer({ pageSize = 15, timeoutMs = 800 } = {}) {
+    const addr = String(process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+    const csrf = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+    if (!addr || !csrf) {
+      return { ok: false, skipped: true, reason: 'env_unavailable', config: readConfig() };
+    }
+    try {
+      const res = await fetch(`http://${addr}/product.v1.ConversationService/ListConversations`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+        },
+        body: JSON.stringify({ pageSize, includeArchived: false }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        return { ok: false, reason: `http_${res.status}`, config: readConfig() };
+      }
+      const data = await res.json();
+      const rawList = Array.isArray(data?.conversations) ? data.conversations : [];
+      const mapped = rawList
+        .filter((c) => c && typeof c.id === 'string' && !c.metadata?.parentConversationId)
+        .map((c) => ({
+          id: c.id,
+          title: c.annotations?.title || c.state?.summary || c.id.slice(0, 8),
+        }));
+      const synced = syncKnownConversations(mapped);
+      return { ok: true, syncedCount: mapped.length, changed: synced.changed, config: synced.config };
+    } catch {
+      return { ok: false, reason: 'fetch_failed', config: readConfig() };
+    }
   }
 
   function setDefaultConversation({ conversationId = '', conversationTitle = '', force = false, lock } = {}) {
@@ -620,6 +719,9 @@ function createVcpInbox(options = {}) {
       autoForward: cfg.autoForward,
       defaultConversationId: cfg.defaultConversationId || '',
       defaultLocked: cfg.defaultLocked,
+      lastActiveConversationId: cfg.lastActiveConversationId || '',
+      lastActiveConversationTitle: cfg.lastActiveConversationTitle || '',
+      lastActiveAt: cfg.lastActiveAt || null,
       knownConversations: cfg.knownConversations || [],
       inboxRev,
       watchActive,
@@ -629,7 +731,7 @@ function createVcpInbox(options = {}) {
     };
   }
 
-  startWatchers();
+  if (options.watch !== false) startWatchers();
   return {
     inboxDir,
     outboxDir,
@@ -637,6 +739,9 @@ function createVcpInbox(options = {}) {
     readConfig,
     setAutoForward,
     registerConversation,
+    recordActiveConversation,
+    syncKnownConversations,
+    syncFromAntigravityServer,
     setDefaultConversation,
     setDefaultLock,
     beginDispatch,

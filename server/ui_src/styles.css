@@ -146,8 +146,8 @@ body[data-view-mode="pane"] .hero-subtitle { font-size: 11px; -webkit-line-clamp
 .pane-status-right {
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; position: relative; z-index: 2;
 }
-.port-dots { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 999px; background: var(--bg-elev); border: 1px solid var(--border-soft); }
-.port-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 5px rgba(52, 211, 153, 0.45); cursor: help; }
+.port-dots { display: flex; align-items: center; gap: 5px; padding: 3px 6px; border-radius: 999px; background: var(--bg-elev); border: 1px solid var(--border-soft); }
+.port-dot { width: 8.5px; height: 8.5px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 5px rgba(52, 211, 153, 0.45); cursor: help; }
 .port-dot[data-online="false"] { background: var(--err); box-shadow: 0 0 6px rgba(251, 113, 133, 0.65); }
 
 .hook-icon-bar { display: flex; align-items: center; gap: 5px; }
@@ -228,6 +228,16 @@ button.btn.mini-btn { padding: 2px 6px; font-size: 10px; border-radius: 5px; }
   display: flex; flex-direction: column; gap: 5px;
 }
 .pane-route-drawer[hidden] { display: none; }
+.pane-route-tools { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.pane-route-actions { flex-shrink: 0; gap: 4px; }
+.pane-add-form { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pane-add-form[hidden] { display: none; }
+.pane-add-input {
+  flex: 1 1 95px; min-width: 0; background: var(--bg-elev); color: var(--fg-main);
+  border: 1px solid var(--border-soft); border-radius: 5px; padding: 3px 6px;
+  font-family: inherit; font-size: 10.5px; outline: none;
+}
+.pane-add-input:focus { border-color: rgba(167, 139, 250, 0.65); }
 .pane-route-hint { font-size: 10px; color: var(--fg-dim); }
 
 .inbox-route-bar {
@@ -285,6 +295,7 @@ button.processed-toggle:hover { color: var(--fg-muted); border-color: rgba(167, 
 .frames-drawer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 
 .ports-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.port-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .port-card {
   background: var(--bg-card); border: 1px solid var(--border-soft); border-radius: 10px;
   padding: 7px 9px; display: flex; align-items: center; justify-content: space-between; gap: 6px;

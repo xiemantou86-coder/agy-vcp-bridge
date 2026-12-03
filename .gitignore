@@ -6,5 +6,6 @@ server/node_modules/
 *.jsonl
 *.tmp
 rivermemo_read_token.txt
+human_tool_token.txt
 .DS_Store
 Thumbs.db

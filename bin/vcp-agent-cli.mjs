@@ -6,9 +6,59 @@ const require = createRequire(import.meta.url);
 const {
   readUserConfig,
   loadRiverMemoToken,
-  loadVcpApiKey,
+  loadHumanToolToken,
 } = require('../server/vcp_config.cjs');
 const telemetry = require('../server/vcp_activity_telemetry.cjs');
+
+function normalizeOriginUrl(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) throw new Error('Empty URL');
+  const parsed = new URL(value);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URL must not contain embedded credentials');
+  }
+  return parsed.origin;
+}
+
+function resolveHumanToolEndpoint(vcpBaseUrl, { hasDedicatedToken = false } = {}) {
+  const explicitUrl = (process.env.VCP_HUMAN_TOOL_URL || '').trim();
+  if (explicitUrl) {
+    const cleaned = explicitUrl.replace(/\/+$/, '');
+    const stripped = cleaned.endsWith('/v1/human/tool')
+      ? cleaned.slice(0, -'/v1/human/tool'.length)
+      : cleaned;
+    const origin = normalizeOriginUrl(stripped);
+    return { endpoint: `${origin}/v1/human/tool`, mode: 'explicit_url' };
+  }
+
+  const baseOrigin = normalizeOriginUrl(vcpBaseUrl);
+  const baseParsed = new URL(baseOrigin);
+
+  const explicitPortRaw = (process.env.VCP_HUMAN_TOOL_PORT || '').trim();
+  if (explicitPortRaw) {
+    const p = Number(explicitPortRaw);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+      throw new RangeError(`Invalid VCP_HUMAN_TOOL_PORT: ${explicitPortRaw}`);
+    }
+    baseParsed.port = String(p);
+    return { endpoint: `${baseParsed.origin}/v1/human/tool`, mode: 'explicit_port' };
+  }
+
+  if (hasDedicatedToken) {
+    const mainPort = Number(baseParsed.port || (baseParsed.protocol === 'https:' ? 443 : 80));
+    const humanPort = mainPort + 2;
+    if (!Number.isInteger(humanPort) || humanPort > 65535) {
+      throw new RangeError('VCP main port + 2 exceeds the HumanTool port range');
+    }
+    baseParsed.port = String(humanPort);
+    return { endpoint: `${baseParsed.origin}/v1/human/tool`, mode: 'auto_port_plus_2' };
+  }
+
+  return { endpoint: `${baseOrigin}/v1/human/tool`, mode: 'legacy_main_port' };
+}
 
 const TIER3_BLOCKED_TOOLS = new Set([
   'powershellexecutor',
@@ -168,8 +218,10 @@ export async function searchMemory(query, diaries, k = 5, opts = {}) {
         err.httpStatus = 401;
         throw err;
       }
-      const res = await fetch(`${cfg.vcpBaseUrl}/v1/memory/search`, {
+      const baseOrigin = normalizeOriginUrl(cfg.vcpBaseUrl);
+      const res = await fetch(`${baseOrigin}/v1/memory/search`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(body),
       });
@@ -190,23 +242,40 @@ export async function callVcpTool(toolName, params = {}) {
     { tool: toolName, ...describeVcpToolCall(toolName, params) },
     async () => {
       assertToolAllowed(toolName, params);
-      const key = loadVcpApiKey(cfg);
-      if (!key) {
-        const err = new Error("VCP API Key unavailable for /v1/human/tool. Set VCP_API_KEY or configure vcpToolboxDir/configEnvPath via 'node setup.cjs'.");
+      const dedicatedProbe = loadHumanToolToken(cfg, { allowLegacyFallback: false });
+      const resolved = resolveHumanToolEndpoint(cfg.vcpBaseUrl, { hasDedicatedToken: dedicatedProbe.dedicated });
+
+      const baseOrigin = normalizeOriginUrl(cfg.vcpBaseUrl);
+      const endpointOrigin = new URL(resolved.endpoint).origin;
+      const isLegacyTarget = resolved.mode === 'legacy_main_port'
+        || (resolved.mode === 'explicit_url' && endpointOrigin === baseOrigin);
+      const allowLegacy = isLegacyTarget && process.env.VCP_STRICT_TOOL_KEY !== '1';
+
+      const tokenInfo = dedicatedProbe.dedicated
+        ? dedicatedProbe
+        : loadHumanToolToken(cfg, { allowLegacyFallback: allowLegacy });
+
+      if (!tokenInfo.token || (!allowLegacy && !tokenInfo.dedicated)) {
+        const msg = allowLegacy
+          ? "VCP API Key unavailable for /v1/human/tool. Set VCP_TOOL_KEY / human_tool_token.txt (6007+) or VCP_API_KEY (6005)."
+          : 'HumanTool requires dedicated VCP_TOOL_KEY or human_tool_token.txt (legacy API Key is rejected by port+2).';
+        const err = new Error(msg);
         err.httpStatus = 401;
+        err.code = 'MISSING_TOOL_KEY';
         throw err;
       }
       const useLegacy = process.env.VCP_HUMAN_TOOL_LEGACY === '1';
       const payloadParams = { maid: cfg.defaultMaid, ...(params && typeof params === 'object' ? params : {}) };
       const headers = {
         'Content-Type': useLegacy ? 'text/plain;charset=UTF-8' : 'application/json',
-        Authorization: `Bearer ${key}`,
+        Authorization: `Bearer ${tokenInfo.token}`,
       };
       const body = useLegacy
         ? buildVcpBlock(toolName, payloadParams)
         : JSON.stringify({ name: toolName, arguments: payloadParams });
-      const res = await fetch(`${cfg.vcpBaseUrl}/v1/human/tool`, {
+      const res = await fetch(resolved.endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body,
       });

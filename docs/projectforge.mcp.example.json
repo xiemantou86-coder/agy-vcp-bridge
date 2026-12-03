@@ -7,11 +7,11 @@
     },
     "vcp-projectforge": {
       "command": "node",
-      "args": ["<YOUR_VCPCHAT_DIR>/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/index.js"],
+      "args": ["<YOUR_VCPCHAT_DIR>/VCPDistributedServer/Plugin/ProjectForge/mcpbridge/server.cjs"],
       "env": {
         "FORGE_DB": "<YOUR_VCPCHAT_APPDATA_DIR>/ProjectForge/mcp-projectforge.db",
         "VCP_API_URL": "http://127.0.0.1:6005",
-        "VCP_API_KEY": "<YOUR_VCP_API_KEY>",
+        "VCP_TOOL_KEY": "<YOUR_VCP_TOOL_KEY>",
         "FORGE_AGENT": "Antigravity",
         "FORGE_ENABLE_EVAL": "false",
         "FORGE_ENABLE_PURGE": "false"

@@ -70,6 +70,7 @@ const els = {
   btnAutoForward: $('btnAutoForward'),
   routeStatusBadge: $('routeStatusBadge'),
   routePills: $('routePills'),
+  btnFullSyncConvs: $('btnFullSyncConvs'),
   btnSetDefaultConv: $('btnSetDefaultConv'),
   btnLockDefaultConv: $('btnLockDefaultConv'),
   paneRouteStrip: $('paneRouteStrip'),
@@ -79,6 +80,12 @@ const els = {
   paneRouteCaret: $('paneRouteCaret'),
   paneRouteDrawer: $('paneRouteDrawer'),
   paneRoutePills: $('paneRoutePills'),
+  btnPaneSyncConvs: $('btnPaneSyncConvs'),
+  btnPaneAddConvToggle: $('btnPaneAddConvToggle'),
+  paneAddConvForm: $('paneAddConvForm'),
+  inpPaneConvId: $('inpPaneConvId'),
+  inpPaneConvTitle: $('inpPaneConvTitle'),
+  btnPaneAddConvSave: $('btnPaneAddConvSave'),
   inboxNotice: $('inboxNotice'),
   inboxList: $('inboxList'),
   portsGrid: $('portsGrid'),
@@ -479,6 +486,21 @@ function renderInboxCard(item, { compactMode, knownConvs }) {
     </div>`;
 }
 
+function resolveCurrentCandidate(inbox) {
+  const knownConvs = Array.isArray(inbox?.knownConversations) ? inbox.knownConversations : [];
+  const id = state.myConversationId
+    || inbox?.lastActiveConversationId
+    || knownConvs[0]?.id
+    || '';
+  if (!id) return { id: '', title: '' };
+  const match = knownConvs.find((c) => c.id === id);
+  const title = (id === state.myConversationId ? state.myConversationTitle : '')
+    || match?.title
+    || (id === inbox?.lastActiveConversationId ? inbox?.lastActiveConversationTitle : '')
+    || id.slice(0, 8);
+  return { id, title };
+}
+
 function renderInbox(inbox) {
   if (!inbox) return;
   const now = Date.now();
@@ -562,6 +584,7 @@ function renderInbox(inbox) {
   }
 
   if (els.paneRouteStrip && els.paneRouteText) {
+    const candidate = resolveCurrentCandidate(inbox);
     const matchedAndLocked = Boolean(isLocked && defaultId && state.myConversationId === defaultId);
     els.paneRouteStrip.classList.toggle('ok', matchedAndLocked);
     els.paneRouteStrip.classList.toggle('warn', !matchedAndLocked);
@@ -570,12 +593,15 @@ function renderInbox(inbox) {
       if (els.btnPaneBindQuick) els.btnPaneBindQuick.hidden = true;
     } else {
       const stateText = !state.myConversationId
-        ? '本窗未绑定'
+        ? (candidate.id ? `当前: ${candidate.title}` : '本窗未绑定')
         : (!defaultId ? '未设默认窗' : (!isLocked ? '默认未锁定' : '非默认收信窗'));
       els.paneRouteText.textContent = `📍 ${stateText} · 未读 ${unread}`;
       if (els.btnPaneBindQuick) {
-        els.btnPaneBindQuick.hidden = !state.myConversationId;
+        els.btnPaneBindQuick.hidden = !candidate.id;
         els.btnPaneBindQuick.textContent = '设为本窗';
+        els.btnPaneBindQuick.title = candidate.id
+          ? `将当前话题「${candidate.title}」设为默认收信窗并锁定`
+          : '选择本窗会话';
       }
     }
     if (els.paneUnreadPill) {
@@ -750,7 +776,7 @@ function renderSnapshot(snap) {
 
   const services = Array.isArray(snap.services) ? snap.services : [];
   const onlineCount = services.filter((s) => s.online).length;
-  const totalCount = services.length || 3;
+  const totalCount = services.length || 4;
   const offlineServices = services.filter((s) => !s.online);
 
   if (isWorking(snap.heroState)) {
@@ -988,7 +1014,7 @@ function handleBindConversation(id) {
   }
 }
 
-const appInstance = new App({ name: 'VCP 状态监控', version: '1.0.0' }, {});
+const appInstance = new App({ name: 'VCP 状态监控', version: '1.1.0' }, {});
 appInstance.ontoolinput = () => {};
 appInstance.ontoolresult = (result) => {
   const pid = result?.structuredContent?.paneIdentity;
@@ -1049,22 +1075,49 @@ els.paneRouteStrip?.addEventListener('click', (e) => {
 
 els.btnPaneBindQuick?.addEventListener('click', async (e) => {
   e.stopPropagation();
-  if (!state.myConversationId) {
-    state.paneRouteOpen = true;
-    if (state.snapshot?.inbox) renderInbox(state.snapshot.inbox);
-    return;
+  const btn = els.btnPaneBindQuick;
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '绑定中…';
+  try {
+    let latestInbox = state.snapshot?.inbox || {};
+    if (!state.myConversationId) {
+      const syncRes = await appInstance.callServerTool({
+        name: 'vcp_inbox_action',
+        arguments: { action: 'sync_conversations' },
+      });
+      if (syncRes?.structuredContent?.snapshot) {
+        state.snapshot = syncRes.structuredContent.snapshot;
+        latestInbox = syncRes.structuredContent.snapshot.inbox || latestInbox;
+      }
+    }
+    const target = resolveCurrentCandidate(latestInbox);
+    if (!target.id) {
+      state.paneRouteOpen = true;
+      if (state.snapshot?.inbox) renderInbox(state.snapshot.inbox);
+      return;
+    }
+    state.myConversationId = target.id;
+    state.myConversationTitle = target.title;
+    state.lastRoutePillsSig = '';
+    const res = await appInstance.callServerTool({
+      name: 'vcp_inbox_action',
+      arguments: {
+        action: 'set_default_conversation',
+        conversationId: target.id,
+        conversationTitle: target.title,
+        force: true,
+        lock: true,
+      },
+    });
+    if (res?.structuredContent?.snapshot) {
+      renderSnapshot(res.structuredContent.snapshot);
+      if (res.structuredContent.snapshot.inbox) maybeAutoForward(res.structuredContent.snapshot.inbox);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '设为本窗';
   }
-  const res = await appInstance.callServerTool({
-    name: 'vcp_inbox_action',
-    arguments: {
-      action: 'set_default_conversation',
-      conversationId: state.myConversationId,
-      conversationTitle: state.myConversationTitle || '',
-      force: true,
-      lock: true,
-    },
-  });
-  if (res?.structuredContent?.snapshot) renderSnapshot(res.structuredContent.snapshot);
 });
 
 els.btnAutoForward.addEventListener('click', async () => {
@@ -1087,6 +1140,75 @@ els.paneRoutePills?.addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-bind-conv]');
   if (!btn) return;
   handleBindConversation(btn.dataset.bindConv || '');
+});
+
+async function syncConversationsFromServer(btn, idleLabel) {
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '同步中…';
+  try {
+    const res = await appInstance.callServerTool({
+      name: 'vcp_inbox_action',
+      arguments: { action: 'sync_conversations' },
+    });
+    if (res?.structuredContent?.snapshot) renderSnapshot(res.structuredContent.snapshot);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = idleLabel;
+  }
+}
+
+els.btnPaneSyncConvs?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  syncConversationsFromServer(els.btnPaneSyncConvs, '🔄 刷新');
+});
+
+els.btnFullSyncConvs?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  syncConversationsFromServer(els.btnFullSyncConvs, '🔄 刷新');
+});
+
+els.btnPaneAddConvToggle?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!els.paneAddConvForm) return;
+  els.paneAddConvForm.hidden = !els.paneAddConvForm.hidden;
+  if (!els.paneAddConvForm.hidden) {
+    if (els.inpPaneConvId && !els.inpPaneConvId.value && state.myConversationId) {
+      els.inpPaneConvId.value = state.myConversationId;
+    }
+    els.inpPaneConvId?.focus();
+  }
+});
+
+els.paneAddConvForm?.addEventListener('click', (e) => e.stopPropagation());
+
+els.paneAddConvForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  const convId = (els.inpPaneConvId?.value || '').trim();
+  const convTitle = (els.inpPaneConvTitle?.value || '').trim();
+  if (convId.length < 4) {
+    els.inpPaneConvId?.focus();
+    return;
+  }
+  if (els.btnPaneAddConvSave) els.btnPaneAddConvSave.disabled = true;
+  try {
+    const res = await appInstance.callServerTool({
+      name: 'vcp_inbox_action',
+      arguments: {
+        action: 'register_conversation',
+        conversationId: convId,
+        conversationTitle: convTitle || convId.slice(0, 8),
+      },
+    });
+    if (res?.structuredContent?.snapshot) renderSnapshot(res.structuredContent.snapshot);
+    handleBindConversation(convId);
+    if (els.inpPaneConvId) els.inpPaneConvId.value = '';
+    if (els.inpPaneConvTitle) els.inpPaneConvTitle.value = '';
+    els.paneAddConvForm.hidden = true;
+  } finally {
+    if (els.btnPaneAddConvSave) els.btnPaneAddConvSave.disabled = false;
+  }
 });
 
 els.btnSetDefaultConv?.addEventListener('click', async () => {

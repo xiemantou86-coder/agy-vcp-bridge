@@ -211,6 +211,7 @@ const TOOLS = [
             'set_default_conversation',
             'set_default_lock',
             'register_conversation',
+            'sync_conversations',
             'set_hook_config',
           ],
         },
@@ -674,6 +675,7 @@ async function handleToolCall(name, args = {}) {
     if (convId) {
       try { inbox.registerConversation({ conversationId: convId, conversationTitle: convTitle }); } catch {}
     }
+    try { await inbox.syncFromAntigravityServer({ pageSize: 15, timeoutMs: 800 }); } catch {}
     const snap = await statusMonitor.buildStatusSnapshot(telemetry);
     if (convId) snap.paneIdentity = { conversationId: convId, conversationTitle: convTitle };
     const onlineSummary = snap.services.map((s) => `${s.name}(:${s.port})=${s.online ? `${s.latencyMs}ms` : 'OFFLINE'}`).join(', ');
@@ -754,6 +756,9 @@ async function handleToolCall(name, args = {}) {
           conversationTitle: args.conversationTitle || '',
         });
         break;
+      case 'sync_conversations':
+        actionResult = await inbox.syncFromAntigravityServer({ pageSize: 15, timeoutMs: 1200 });
+        break;
       case 'set_hook_config': {
         const patch = {};
         if (typeof args.passiveRecall === 'boolean') patch.passiveRecall = args.passiveRecall;
@@ -776,7 +781,7 @@ async function handleToolCall(name, args = {}) {
 
 async function main() {
   const server = new Server(
-    { name: 'vcp-bridge', version: '1.0.0' },
+    { name: 'vcp-bridge', version: '1.1.0' },
     {
       capabilities: { tools: {}, resources: {} },
       instructions:

@@ -1,7 +1,7 @@
 {
   "name": "vcp-bridge",
   "displayName": "VCP Bridge (VCP 生态互联与状态面板)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "通过标准本地 stdio MCP 与 PreInvocation Hook 连接本机 VCP 生态（VCPToolBox / VCPChat）：提供实时状态监控与收件箱面板（MCP App）、RiverMemo V5 语义与全文只读记忆检索、被动记忆召回 Hook、VCPChat 话题只读查看以及安全的 DailyNote / 插件调用指南。",
   "logo": "assets/logo.svg",
   "author": {

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DEFAULT_MONITOR_PORTS = '6005:VCPToolBox:核心工具/记忆,6006:Admin 面板:管理后台,3000:NewAPI 网关:模型路由';
+const DEFAULT_MONITOR_PORTS = '6005:VCPToolBox:核心工具/记忆,6006:Admin 面板:管理后台,6007:HumanTool:本地工具端口,3000:NewAPI 网关:模型路由';
 
 function getBridgeHome() {
   return path.resolve(process.env.VCP_BRIDGE_HOME || path.join(os.homedir(), '.vcp-bridge'));
@@ -95,6 +95,11 @@ function readUserConfig() {
     || fileCfg.rivermemoTokenFile
     || path.join(bridgeHome, 'rivermemo_read_token.txt')
   );
+  const humanToolTokenFile = path.resolve(
+    process.env.VCP_HUMAN_TOOL_TOKEN_FILE
+    || fileCfg.humanToolTokenFile
+    || path.join(bridgeHome, 'human_tool_token.txt')
+  );
   const rivermemoToken = String(process.env.VCP_RIVERMEMO_TOKEN || fileCfg.rivermemoToken || '').trim();
   const agentDisplayName = String(
     process.env.VCP_AGENT_DISPLAY_NAME || fileCfg.agentDisplayName || 'VCP 助手'
@@ -154,6 +159,7 @@ function readUserConfig() {
     dailynoteDir,
     chatAppDataDir,
     rivermemoTokenFile,
+    humanToolTokenFile,
     rivermemoToken,
     agentDisplayName,
     defaultMaid,
@@ -187,6 +193,22 @@ function loadVcpApiKey(cfg = readUserConfig()) {
   return '';
 }
 
+function loadHumanToolToken(cfg = readUserConfig(), { allowLegacyFallback = true } = {}) {
+  const envToolKey = typeof process.env.VCP_TOOL_KEY === 'string' ? process.env.VCP_TOOL_KEY.trim() : '';
+  if (envToolKey) return { token: envToolKey, source: 'env:VCP_TOOL_KEY', dedicated: true };
+  try {
+    if (cfg.humanToolTokenFile && fs.existsSync(cfg.humanToolTokenFile)) {
+      const fileToken = fs.readFileSync(cfg.humanToolTokenFile, 'utf8').trim();
+      if (fileToken) return { token: fileToken, source: 'file:human_tool_token', dedicated: true };
+    }
+  } catch {}
+  if (allowLegacyFallback && process.env.VCP_STRICT_TOOL_KEY !== '1') {
+    const legacy = loadVcpApiKey(cfg);
+    if (legacy) return { token: legacy, source: 'legacy:api_key', dedicated: false };
+  }
+  return { token: '', source: 'none', dedicated: false };
+}
+
 function getActivityFile() {
   return readUserConfig().activityFile;
 }
@@ -198,6 +220,7 @@ module.exports = {
   readUserConfig,
   loadRiverMemoToken,
   loadVcpApiKey,
+  loadHumanToolToken,
   readAuthorizedDiariesFromConfigEnv,
   getActivityFile,
 };
