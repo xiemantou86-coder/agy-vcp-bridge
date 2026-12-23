@@ -20,14 +20,48 @@ const telemetry = require('./vcp_activity_telemetry.cjs');
 const { createHookConfigStore } = require('./vcp_hook_config.cjs');
 const { createVcpInbox } = require('./vcp_inbox.cjs');
 const { createStatusMonitor } = require('./vcp_status_monitor.cjs');
+const { createVcpToolBridgeClient } = require('./vcp_tool_bridge_client.cjs');
 
 const APP_RESOURCE_URI = 'ui://vcp-status/app.html';
 const APP_HTML_PATH = path.resolve(process.env.VCP_STATUS_APP_HTML || path.join(__dirname, 'vcp_status_app.html'));
 
-const inbox = createVcpInbox();
+const inbox = createVcpInbox({ watch: require.main === module });
 const hookConfigStore = createHookConfigStore();
 const statusMonitor = createStatusMonitor({ inbox, hookConfigStore });
+let customToolBridge = null;
+let toolBridge = null;
+let toolBridgeSig = '';
 let pingToggle = false;
+
+function getToolBridge() {
+  if (customToolBridge) return customToolBridge;
+  const cfg = readUserConfig();
+  const sig = `${cfg.vcpBaseUrl}|${cfg.vcpToolBridgeWsUrl || ''}|${cfg.vcpToolboxDir || ''}`;
+  if (!toolBridge || toolBridgeSig !== sig) {
+    if (toolBridge && typeof toolBridge.close === 'function') {
+      try { toolBridge.close(); } catch {}
+    }
+    toolBridge = createVcpToolBridgeClient({
+      baseUrl: cfg.vcpBaseUrl,
+      wsUrl: cfg.vcpToolBridgeWsUrl || undefined,
+      toolboxRoot: cfg.vcpToolboxDir || undefined,
+    });
+    toolBridgeSig = sig;
+  }
+  return toolBridge;
+}
+
+function setToolBridgeClient(nextClient) {
+  if (customToolBridge && typeof customToolBridge.close === 'function' && customToolBridge !== nextClient) {
+    try { customToolBridge.close(); } catch {}
+  }
+  if (toolBridge && typeof toolBridge.close === 'function' && toolBridge !== nextClient && toolBridge !== customToolBridge) {
+    try { toolBridge.close(); } catch {}
+  }
+  customToolBridge = nextClient || null;
+  toolBridge = nextClient || null;
+  toolBridgeSig = '';
+}
 
 function isWithinDir(baseDir, targetPath) {
   const rel = path.relative(baseDir, targetPath);
@@ -173,7 +207,10 @@ const TOOLS = [
     description: 'App-only live polling and action endpoint for the VCP Status MCP App.',
     inputSchema: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['poll', 'clear_history', 'test_ping'], description: 'Optional UI action.' } },
+      properties: {
+        action: { type: 'string', enum: ['poll', 'clear_history', 'test_ping'], description: 'Optional UI action.' },
+        conversationId: { type: 'string', description: 'Optional bound side-pane conversation ID heartbeat.' },
+      },
       additionalProperties: false,
     },
     _meta: { ui: { visibility: ['app'] } },
@@ -210,6 +247,8 @@ const TOOLS = [
             'hide_item',
             'set_default_conversation',
             'set_default_lock',
+            'set_new_topic_policy',
+            'set_topic_route',
             'register_conversation',
             'sync_conversations',
             'set_hook_config',
@@ -226,6 +265,10 @@ const TOOLS = [
         callerConversationTitle: { type: 'string' },
         deliveredConversationId: { type: 'string' },
         deliveredConversationTitle: { type: 'string' },
+        createdNew: { type: 'boolean' },
+        policy: { type: 'string' },
+        topicId: { type: 'string' },
+        topicTitle: { type: 'string' },
         force: { type: 'boolean' },
         lock: { type: 'boolean' },
         locked: { type: 'boolean' },
@@ -300,7 +343,7 @@ const TOOLS = [
   },
   {
     name: 'vcp_memory_search',
-    description: 'Semantic RiverMemo V5 read-only memory search over authorized VCP hot diary notebooks via POST /v1/memory/search using the isolated read-only token (never uses main VCP Key; unauthorized notebooks return HTTP 403). Supports conversation context, coreTags, associate co-occurrence, and metaThinking star-pool injection.',
+    description: 'Semantic RiverMemo V5 read-only memory search over authorized VCP hot diary notebooks via POST /v1/memory/search using the isolated read-only token (never uses main VCP Key; unauthorized notebooks return HTTP 403). Supports SemanticGroup ::Group (useGroup, default true), ::Time dual-path + fresh-start supplement (timeAware, default true; isFreshStart), recentDiaries/timelineSummary optional indices with automatic HTTP 400 downgrade, conversation context, coreTags, associate co-occurrence, and metaThinking star-pool injection.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -336,6 +379,11 @@ const TOOLS = [
           description: 'Optional 1-3 high-specificity ghost tags.',
         },
         associate: { type: 'boolean', description: 'Enable associative co-occurrence recall (default: false).' },
+        useGroup: { type: 'boolean', description: 'Enable SemanticGroup ::Group query enhancement (default: true).' },
+        timeAware: { type: 'boolean', description: 'Enable ::Time 80/20 semantic+time dual-path recall (default: true).' },
+        isFreshStart: { type: 'boolean', description: 'Force fresh-conversation recent diary supplement when timeAware=true (default: false).' },
+        recentLimit: { type: 'integer', minimum: 0, maximum: 10, description: 'Optional count (0-10) of recent authorized diary index entries to return.' },
+        timelineAgent: { type: 'string', description: 'Optional VCPTimeLine agent name to return authorized monthly timeline summaries.' },
         metaThinking: {
           description: 'Enable meta-thinking star-pool injection: true or { pool, group }.',
           oneOf: [
@@ -368,11 +416,173 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'vcp_bridge_list',
+    description: 'Discover local plugins exported by VCPToolBridge via official get_vcp_manifests (lazy-loaded on demand; preserves official plugin metadata and command names).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional case-insensitive substring filter on plugin name, displayName, description, or command names.' },
+        refresh: { type: 'boolean', description: 'Force refresh of cached VCPToolBridge manifests (default: false).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'vcp_bridge_schema',
+    description: 'Inspect the verbatim official VCPToolBridge manifest for a specific plugin, including description, pluginType, communication.timeout, capabilities.invocationCommands, and capabilities.contextMacros.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        toolName: { type: 'string', description: 'Exact plugin name from vcp_bridge_list.' },
+        refresh: { type: 'boolean', description: 'Force refresh of cached VCPToolBridge manifests before lookup (default: false).' },
+      },
+      required: ['toolName'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'vcp_bridge_exec',
+    description: 'Execute a VCPToolBridge exported local plugin via official execute_vcp_tool protocol (passes through toolName/toolArgs or official call JSON verbatim; adapts result and preserves error text).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        toolName: { type: 'string', description: 'Exact plugin name from vcp_bridge_list (mutually exclusive with call).' },
+        toolArgs: { type: 'object', description: 'JSON argument object passed verbatim to the plugin (mutually exclusive with call).' },
+        call: { type: 'object', description: 'Optional official HumanTool single-call JSON object (e.g. { name, arguments } or { function: { name, arguments } } or single-item tool_calls; mutually exclusive with toolName/toolArgs).' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 1800000, description: 'Optional timeout override in milliseconds; defaults to plugin communication.timeout or 60000ms.' },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function okResult(payload, brief) {
   const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
   return { content: [{ type: 'text', text }], _brief: brief };
+}
+
+function adaptBridgeExecResult(execRes) {
+  const raw = execRes?.result;
+  const brief = `${execRes?.toolName || 'bridge'} (${execRes?.elapsedMs || 1}ms)`;
+  if (typeof raw === 'string') {
+    return { content: [{ type: 'text', text: raw }], _brief: brief };
+  }
+  if (raw && typeof raw === 'object' && Array.isArray(raw.content)) {
+    const blocks = [];
+    for (const part of raw.content) {
+      if (!part || typeof part !== 'object') {
+        blocks.push({ type: 'text', text: String(part ?? '') });
+        continue;
+      }
+      if (part.type === 'text') {
+        blocks.push({ type: 'text', text: String(part.text ?? '') });
+        continue;
+      }
+      if (part.type === 'image_url') {
+        const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+        const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\r\n]*)$/.exec(url || '');
+        if (match && (match[1].startsWith('image/') || match[1].startsWith('audio/'))) {
+          blocks.push({
+            type: match[1].startsWith('image/') ? 'image' : 'audio',
+            mimeType: match[1],
+            data: match[2].replace(/\s/g, ''),
+          });
+          continue;
+        }
+      }
+      blocks.push({ type: 'text', text: JSON.stringify(part) });
+    }
+    return {
+      content: blocks.length ? blocks : [{ type: 'text', text: JSON.stringify(raw, null, 2) }],
+      _brief: brief,
+    };
+  }
+  return okResult(raw ?? null, brief);
+}
+
+const P1_MEMORY_KEYS = ['useGroup', 'timeAware', 'isFreshStart', 'recentLimit', 'timelineAgent'];
+
+function hasP1MemoryFields(body) {
+  return Boolean(body && P1_MEMORY_KEYS.some((k) => Object.prototype.hasOwnProperty.call(body, k)));
+}
+
+function stripP1MemoryFields(body) {
+  const next = { ...(body || {}) };
+  for (const key of P1_MEMORY_KEYS) delete next[key];
+  return next;
+}
+
+function buildMemorySearchBody(args = {}, diaries = [], k = 5, cfg = {}, hookCfg = {}) {
+  const query = String(args.query || '').trim();
+  const reqBody = {
+    query,
+    diaries,
+    k,
+    useGroup: typeof args.useGroup === 'boolean' ? args.useGroup : true,
+    timeAware: typeof args.timeAware === 'boolean' ? args.timeAware : true,
+  };
+  if (typeof args.isFreshStart === 'boolean') {
+    reqBody.isFreshStart = args.isFreshStart;
+  }
+  if (args.recentLimit !== undefined && Number.isFinite(Number(args.recentLimit))) {
+    reqBody.recentLimit = Math.min(Math.max(Math.trunc(Number(args.recentLimit)), 0), 10);
+  }
+  if (typeof args.timelineAgent === 'string' && args.timelineAgent.trim()) {
+    reqBody.timelineAgent = args.timelineAgent.trim().slice(0, 100);
+  }
+  if (typeof args.associate === 'boolean') {
+    reqBody.associate = args.associate;
+  }
+  if (Array.isArray(args.coreTags) && args.coreTags.length > 0) {
+    const cleanTags = args.coreTags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 16);
+    if (cleanTags.length) reqBody.coreTags = cleanTags;
+  }
+  if (Array.isArray(args.conversation) && args.conversation.length > 0) {
+    const conv = args.conversation
+      .filter((m) => m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      .map((m) => ({ role: m.role, content: m.content }));
+    if (conv.length > 0) {
+      const last = conv[conv.length - 1];
+      if (last.role !== 'user' || last.content !== query) {
+        conv.push({ role: 'user', content: query });
+      }
+      reqBody.conversation = conv.slice(-200);
+    }
+  }
+  if (args.metaThinking === true) {
+    reqBody.metaThinking = cfg.metaThinkingPool
+      ? { pool: cfg.metaThinkingPool, group: hookCfg?.metaThinkingGroup !== false }
+      : true;
+  } else if (args.metaThinking && typeof args.metaThinking === 'object' && !Array.isArray(args.metaThinking)) {
+    const mt = {};
+    if (typeof args.metaThinking.pool === 'string' && args.metaThinking.pool.trim()) {
+      mt.pool = args.metaThinking.pool.trim();
+    } else if (cfg.metaThinkingPool) {
+      mt.pool = cfg.metaThinkingPool;
+    }
+    if (typeof args.metaThinking.group === 'boolean') {
+      mt.group = args.metaThinking.group;
+    }
+    reqBody.metaThinking = mt;
+  }
+  return reqBody;
+}
+
+async function postMemorySearchWithFallback(fetchFn, url, token, reqBody, timeoutMs = 15000) {
+  const send = (payloadBody) => fetchFn(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payloadBody),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  let res = await send(reqBody);
+  let downgradedFromP1 = false;
+  if (res.status === 400 && hasP1MemoryFields(reqBody)) {
+    res = await send(stripP1MemoryFields(reqBody));
+    downgradedFromP1 = true;
+  }
+  return { res, downgradedFromP1 };
 }
 
 function describeToolTelemetry(name, args = {}) {
@@ -387,6 +597,9 @@ function describeToolTelemetry(name, args = {}) {
     vcp_list_agents: () => ({ actionLabel: '枚举 VChat 角色', summary: '读取本地 Agents 列表' }),
     vcp_list_topics: () => ({ actionLabel: '查询话题列表', summary: `${args.agentName || args.agentId || '默认角色'}${args.query ? ` · ${args.query}` : ''}` }),
     vcp_read_topic: () => ({ actionLabel: '读取话题消息', summary: `${args.agentName || '默认角色'} · ${args.topicId || '当前活跃话题'}` }),
+    vcp_bridge_list: () => ({ actionLabel: '发现 VCP 桥接工具', summary: args.query ? `筛选: ${String(args.query).slice(0, 48)}` : '拉取 VCPToolBridge 清单' }),
+    vcp_bridge_schema: () => ({ actionLabel: '查看 VCP 工具说明', summary: String(args.toolName || '').slice(0, 60) }),
+    vcp_bridge_exec: () => ({ actionLabel: '执行 VCP 桥接工具', summary: String(args.toolName || args.call?.name || args.call?.function?.name || 'call').slice(0, 60) }),
   };
   return map[name] ? map[name]() : { actionLabel: 'MCP 调用', summary: name };
 }
@@ -544,41 +757,7 @@ async function executeBusinessTool(name, args = {}) {
       }
       const k = Math.min(Math.max(Number(args.k || 5), 1), 20);
       const maxChars = Math.min(Math.max(Number(args.maxCharsPerHit || 3000), 200), 12000);
-
-      const reqBody = { query, diaries, k };
-      if (typeof args.associate === 'boolean') {
-        reqBody.associate = args.associate;
-      }
-      if (Array.isArray(args.coreTags) && args.coreTags.length > 0) {
-        const cleanTags = args.coreTags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 16);
-        if (cleanTags.length) reqBody.coreTags = cleanTags;
-      }
-      if (Array.isArray(args.conversation) && args.conversation.length > 0) {
-        const conv = args.conversation
-          .filter((m) => m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-          .map((m) => ({ role: m.role, content: m.content }));
-        if (conv.length > 0) {
-          const last = conv[conv.length - 1];
-          if (last.role !== 'user' || last.content !== query) {
-            conv.push({ role: 'user', content: query });
-          }
-          reqBody.conversation = conv.slice(-200);
-        }
-      }
-      if (args.metaThinking === true) {
-        reqBody.metaThinking = cfg.metaThinkingPool ? { pool: cfg.metaThinkingPool, group: false } : true;
-      } else if (args.metaThinking && typeof args.metaThinking === 'object' && !Array.isArray(args.metaThinking)) {
-        const mt = {};
-        if (typeof args.metaThinking.pool === 'string' && args.metaThinking.pool.trim()) {
-          mt.pool = args.metaThinking.pool.trim();
-        } else if (cfg.metaThinkingPool) {
-          mt.pool = cfg.metaThinkingPool;
-        }
-        if (typeof args.metaThinking.group === 'boolean') {
-          mt.group = args.metaThinking.group;
-        }
-        reqBody.metaThinking = mt;
-      }
+      const reqBody = buildMemorySearchBody(args, diaries, k, cfg, hookCfg);
 
       const token = loadRiverMemoToken(cfg);
       if (!token) {
@@ -586,12 +765,13 @@ async function executeBusinessTool(name, args = {}) {
       }
 
       const t0 = Date.now();
-      const res = await fetch(`${cfg.vcpBaseUrl}/v1/memory/search`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(reqBody),
-        signal: AbortSignal.timeout(15000),
-      });
+      const { res, downgradedFromP1 } = await postMemorySearchWithFallback(
+        fetch,
+        `${cfg.vcpBaseUrl}/v1/memory/search`,
+        token,
+        reqBody,
+        15000
+      );
       if (!res.ok) {
         if (res.status === 401) throw new Error('RiverMemo auth failed (HTTP 401): isolated read token rejected.');
         if (res.status === 403) {
@@ -620,23 +800,27 @@ async function executeBusinessTool(name, args = {}) {
         text: truncateText(String(row.text || ''), maxChars),
       }));
       const metaFormula = typeof payload?.metaFormula === 'string' && payload.metaFormula.trim() ? payload.metaFormula.trim() : null;
+      const recentDiaries = Array.isArray(payload?.recentDiaries) ? payload.recentDiaries : undefined;
+      const timelineSummary = payload?.timelineSummary !== undefined ? payload.timelineSummary : undefined;
       const briefParts = [`命中 ${hits.length} 条`];
       if (associated.length > 0) briefParts.push(`联想 ${associated.length}`);
       if (metaFormula) briefParts.push('含星池');
-      return okResult(
-        {
-          query,
-          diaries,
-          k,
-          hitCount: hits.length,
-          hits,
-          associatedCount: associated.length,
-          associated,
-          metaFormula,
-          elapsedMs,
-        },
-        briefParts.join(' · ')
-      );
+      if (downgradedFromP1) briefParts.push('降级');
+      const resultObj = {
+        query,
+        diaries,
+        k,
+        hitCount: hits.length,
+        hits,
+        associatedCount: associated.length,
+        associated,
+        metaFormula,
+        elapsedMs,
+      };
+      if (recentDiaries !== undefined) resultObj.recentDiaries = recentDiaries;
+      if (timelineSummary !== undefined) resultObj.timelineSummary = timelineSummary;
+      if (downgradedFromP1) resultObj.downgradedFromP1 = true;
+      return okResult(resultObj, briefParts.join(' · '));
     }
     case 'vcp_read_diary': {
       const dailynoteDir = requireDailynoteDir(cfg);
@@ -644,6 +828,23 @@ async function executeBusinessTool(name, args = {}) {
       if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error(`Diary file not found: ${args.relativePath}`);
       const content = fs.readFileSync(target, 'utf8');
       return okResult(truncateText(content, Math.min(Math.max(Number(args.maxChars || 12000), 500), 50000)), `${content.length} 字符`);
+    }
+    case 'vcp_bridge_list': {
+      const list = await getToolBridge().listTools({ query: args.query, refresh: Boolean(args.refresh) });
+      return okResult(list, `${list.returned}/${list.total} 个插件`);
+    }
+    case 'vcp_bridge_schema': {
+      const schema = await getToolBridge().getSchema(args.toolName, { refresh: Boolean(args.refresh) });
+      return okResult(schema, schema.plugin?.name || String(args.toolName || ''));
+    }
+    case 'vcp_bridge_exec': {
+      const execRes = await getToolBridge().execTool({
+        toolName: args.toolName,
+        toolArgs: args.toolArgs,
+        call: args.call,
+        timeoutMs: args.timeoutMs,
+      });
+      return adaptBridgeExecResult(execRes);
     }
     default:
       throw new Error(`Unknown tool: ${name}`);
@@ -668,16 +869,47 @@ async function runInstrumentedBusinessTool(name, args = {}) {
   }
 }
 
-async function handleToolCall(name, args = {}) {
+function resolveMetaConversation(meta = null) {
+  const raw = meta && typeof meta === 'object'
+    ? (meta['antigravity.google/conversation_id'] || meta['com.google.antigravity/conversation_id'] || '')
+    : '';
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!id || id.length < 4) return null;
+  const known = inbox.readConfig().knownConversations || [];
+  const match = known.find((c) => c.id === id);
+  return {
+    conversationId: id,
+    conversationTitle: match?.title || id.slice(0, 8),
+    authoritative: true,
+  };
+}
+
+async function handleToolCall(name, args = {}, reqMeta = null) {
+  const metaPane = resolveMetaConversation(reqMeta);
+  if (metaPane?.conversationId) {
+    inbox.recordPaneHeartbeat(metaPane.conversationId);
+  }
   if (name === 'vcp_open_status') {
-    const convId = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
-    const convTitle = typeof args.conversationTitle === 'string' ? args.conversationTitle.trim() : '';
+    const convId = (typeof args.conversationId === 'string' && args.conversationId.trim())
+      || metaPane?.conversationId
+      || '';
+    const convTitle = (typeof args.conversationTitle === 'string' && args.conversationTitle.trim())
+      || metaPane?.conversationTitle
+      || '';
     if (convId) {
       try { inbox.registerConversation({ conversationId: convId, conversationTitle: convTitle }); } catch {}
     }
     try { await inbox.syncFromAntigravityServer({ pageSize: 15, timeoutMs: 800 }); } catch {}
     const snap = await statusMonitor.buildStatusSnapshot(telemetry);
-    if (convId) snap.paneIdentity = { conversationId: convId, conversationTitle: convTitle };
+    if (convId) {
+      const refreshedKnown = snap?.inbox?.knownConversations || [];
+      const match = refreshedKnown.find((c) => c.id === convId);
+      snap.paneIdentity = {
+        conversationId: convId,
+        conversationTitle: match?.title || convTitle || convId.slice(0, 8),
+        authoritative: Boolean(metaPane?.conversationId === convId || args.conversationId),
+      };
+    }
     const onlineSummary = snap.services.map((s) => `${s.name}(:${s.port})=${s.online ? `${s.latencyMs}ms` : 'OFFLINE'}`).join(', ');
     const grantsText = snap.authorizedCount != null ? `${snap.authorizedCount} 本` : '未配置';
     return {
@@ -687,6 +919,10 @@ async function handleToolCall(name, args = {}) {
   }
   if (name === 'vcp_status_poll') {
     const action = args.action || 'poll';
+    const pollConvId = metaPane?.conversationId || (typeof args.conversationId === 'string' ? args.conversationId.trim() : '');
+    if (pollConvId) {
+      inbox.recordPaneHeartbeat(pollConvId);
+    }
     if (action === 'clear_history') telemetry.clearActivityHistory();
     else if (action === 'test_ping') {
       pingToggle = !pingToggle;
@@ -703,7 +939,17 @@ async function handleToolCall(name, args = {}) {
         }
       } catch {}
     }
+    inbox.processPendingNewTopics().catch(() => {});
     const snap = await statusMonitor.buildStatusSnapshot(telemetry);
+    if (metaPane?.conversationId) {
+      const known = snap?.inbox?.knownConversations || [];
+      const match = known.find((c) => c.id === metaPane.conversationId);
+      snap.paneIdentity = {
+        conversationId: metaPane.conversationId,
+        conversationTitle: match?.title || metaPane.conversationTitle,
+        authoritative: true,
+      };
+    }
     return { content: [{ type: 'text', text: snap.heroTitle }], structuredContent: snap };
   }
   if (name === 'vcp_load_avatar_pack') {
@@ -715,13 +961,14 @@ async function handleToolCall(name, args = {}) {
     switch (args.action) {
       case 'set_auto_forward':
         actionResult = inbox.setAutoForward(args.enabled !== false);
+        if (args.enabled !== false) inbox.processPendingNewTopics().catch(() => {});
         break;
       case 'begin_dispatch':
         actionResult = inbox.beginDispatch({
           msgId: args.msgId,
           isAuto: Boolean(args.isAuto),
-          callerConversationId: args.callerConversationId || '',
-          callerConversationTitle: args.callerConversationTitle || '',
+          callerConversationId: args.callerConversationId || metaPane?.conversationId || '',
+          callerConversationTitle: args.callerConversationTitle || metaPane?.conversationTitle || '',
         });
         break;
       case 'finish_dispatch':
@@ -729,9 +976,20 @@ async function handleToolCall(name, args = {}) {
           msgId: args.msgId,
           ok: args.ok !== false,
           errorText: args.errorText,
-          deliveredConversationId: args.deliveredConversationId || '',
-          deliveredConversationTitle: args.deliveredConversationTitle || '',
+          deliveredConversationId: args.deliveredConversationId || metaPane?.conversationId || '',
+          deliveredConversationTitle: args.deliveredConversationTitle || metaPane?.conversationTitle || '',
+          createdNew: Boolean(args.createdNew),
+          topicTitle: args.topicTitle || '',
         });
+        if (actionResult?.autoRenameTitle && actionResult?.deliveredConversationId) {
+          try {
+            await inbox.renameConversationOnServer(
+              actionResult.deliveredConversationId,
+              actionResult.autoRenameTitle,
+              { timeoutMs: 800 }
+            );
+          } catch {}
+        }
         break;
       case 'mark_read':
         actionResult = inbox.markRead({ msgId: args.msgId });
@@ -749,6 +1007,18 @@ async function handleToolCall(name, args = {}) {
         break;
       case 'set_default_lock':
         actionResult = inbox.setDefaultLock({ locked: Boolean(args.locked) });
+        break;
+      case 'set_new_topic_policy':
+        actionResult = inbox.setNewTopicPolicy(args.policy);
+        if (actionResult?.newTopicPolicy === 'new_window') inbox.processPendingNewTopics().catch(() => {});
+        break;
+      case 'set_topic_route':
+        actionResult = inbox.setTopicRoute({
+          topicId: args.topicId || '',
+          conversationId: args.conversationId || '',
+          conversationTitle: args.conversationTitle || '',
+          topicTitle: args.topicTitle || '',
+        });
         break;
       case 'register_conversation':
         actionResult = inbox.registerConversation({
@@ -771,6 +1041,15 @@ async function handleToolCall(name, args = {}) {
         throw new Error(`Unknown inbox action: ${args.action}`);
     }
     const snapshot = await statusMonitor.buildStatusSnapshot(telemetry);
+    if (metaPane?.conversationId) {
+      const known = snapshot?.inbox?.knownConversations || [];
+      const match = known.find((c) => c.id === metaPane.conversationId);
+      snapshot.paneIdentity = {
+        conversationId: metaPane.conversationId,
+        conversationTitle: match?.title || metaPane.conversationTitle,
+        authoritative: true,
+      };
+    }
     return {
       content: [{ type: 'text', text: `Inbox ${args.action} ok` }],
       structuredContent: { actionResult, snapshot },
@@ -781,11 +1060,11 @@ async function handleToolCall(name, args = {}) {
 
 async function main() {
   const server = new Server(
-    { name: 'vcp-bridge', version: '1.1.0' },
+    { name: 'vcp-bridge', version: '2.1.0' },
     {
       capabilities: { tools: {}, resources: {} },
       instructions:
-        'Use vcp_memory_search for semantic RiverMemo V5 search over authorized VCP diaries (supports conversation/coreTags/associate/metaThinking), vcp_open_status to open the live VCP Status & Inbox side-pane app, vcp_search_diaries / vcp_list_diaries / vcp_read_diary for read-only literal diary access, and vcp_list_agents / vcp_list_topics / vcp_read_topic for read-only VCPChat inspection. Never modify VCPChat AppData or VCPToolBox dailynote files directly.',
+        'Use vcp_memory_search for semantic RiverMemo V5 search over authorized VCP diaries (supports useGroup/timeAware/isFreshStart/recentLimit/timelineAgent/conversation/coreTags/associate/metaThinking with automatic HTTP 400 downgrade), vcp_bridge_list/vcp_bridge_schema/vcp_bridge_exec for on-demand discovery and execution of VCPToolBridge exported local plugins, vcp_open_status to open the live VCP Status & Inbox side-pane app, vcp_search_diaries / vcp_list_diaries / vcp_read_diary for read-only literal diary access, and vcp_list_agents / vcp_list_topics / vcp_read_topic for read-only VCPChat inspection. Never modify VCPChat AppData or VCPToolBox dailynote files directly.',
     }
   );
 
@@ -793,7 +1072,7 @@ async function main() {
     resources: [{
       uri: APP_RESOURCE_URI,
       name: 'VCP 状态监控',
-      description: 'VCP 实时连接、被动 Hook 开关与收件箱监控面板（支持自定义序列帧/Spritesheet/GIF 热加载）',
+      description: 'VCP 实时连接、被动 Hook 开关与收件箱监控面板（支持自定义序列帧/Spritesheet/GIF 热加载与分话题路由）',
       mimeType: 'text/html;profile=mcp-app',
       _meta: { ui: { prefersBorder: false } },
     }],
@@ -810,16 +1089,34 @@ async function main() {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
-      return await handleToolCall(request.params.name, request.params.arguments || {});
+      return await handleToolCall(request.params.name, request.params.arguments || {}, request?.params?._meta || null);
     } catch (err) {
       return { content: [{ type: 'text', text: `Error: ${err?.message || String(err)}` }], isError: true };
     }
   });
 
   await server.connect(new StdioServerTransport());
+
+  setTimeout(() => { inbox.processPendingNewTopics().catch(() => {}); }, 1000).unref();
+  setInterval(() => { inbox.processPendingNewTopics().catch(() => {}); }, 3000).unref();
 }
 
-main().catch((err) => {
-  console.error('[vcp-bridge-mcp] fatal:', err);
-  process.exit(1);
-});
+module.exports = {
+  TOOLS,
+  P1_MEMORY_KEYS,
+  hasP1MemoryFields,
+  stripP1MemoryFields,
+  buildMemorySearchBody,
+  postMemorySearchWithFallback,
+  adaptBridgeExecResult,
+  executeBusinessTool,
+  handleToolCall,
+  setToolBridgeClient,
+};
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('[vcp-bridge-mcp] fatal:', err);
+    process.exit(1);
+  });
+}

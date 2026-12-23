@@ -67,12 +67,14 @@ const els = {
   btnPassiveRecall: $('btnPassiveRecall'),
   btnPassiveMeta: $('btnPassiveMeta'),
   inboxUnreadPill: $('inboxUnreadPill'),
+  btnNewTopicPolicy: $('btnNewTopicPolicy'),
   btnAutoForward: $('btnAutoForward'),
   routeStatusBadge: $('routeStatusBadge'),
   routePills: $('routePills'),
   btnFullSyncConvs: $('btnFullSyncConvs'),
   btnSetDefaultConv: $('btnSetDefaultConv'),
   btnLockDefaultConv: $('btnLockDefaultConv'),
+  fullTopicRoutes: $('fullTopicRoutes'),
   paneRouteStrip: $('paneRouteStrip'),
   paneRouteText: $('paneRouteText'),
   paneUnreadPill: $('paneUnreadPill'),
@@ -80,8 +82,10 @@ const els = {
   paneRouteCaret: $('paneRouteCaret'),
   paneRouteDrawer: $('paneRouteDrawer'),
   paneRoutePills: $('paneRoutePills'),
+  btnPaneNewTopicPolicy: $('btnPaneNewTopicPolicy'),
   btnPaneSyncConvs: $('btnPaneSyncConvs'),
   btnPaneAddConvToggle: $('btnPaneAddConvToggle'),
+  paneTopicRoutes: $('paneTopicRoutes'),
   paneAddConvForm: $('paneAddConvForm'),
   inpPaneConvId: $('inpPaneConvId'),
   inpPaneConvTitle: $('inpPaneConvTitle'),
@@ -419,7 +423,27 @@ function buildRoutePillsHtml(pillsList, defaultId, isLocked) {
   return pillHtml.join('');
 }
 
-function renderInboxCard(item, { compactMode, knownConvs }) {
+function renderTopicRoutesBar(el, topicRoutes, knownConvs) {
+  if (!el) return;
+  const entries = Object.entries(topicRoutes || {});
+  if (entries.length === 0) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = entries
+    .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+    .slice(0, 12)
+    .map(([topicId, route]) => {
+      const convLabel = formatConvLabel(route?.conversationId || '', knownConvs);
+      const topicLabel = route?.topicTitle || topicId.slice(-10);
+      return `<span class="topic-route-chip" title="${escapeHtml(`${topicId} → ${convLabel}`)}"><span>📌 ${escapeHtml(topicLabel)} → ${escapeHtml(convLabel)}</span><button class="topic-route-del" data-unbind-topic="${escapeHtml(topicId)}" type="button" title="解绑该话题路由">×</button></span>`;
+    })
+    .join('');
+}
+
+function renderInboxCard(item, { compactMode, knownConvs, topicRoutes }) {
   const isActive = item.status === 'pending' || item.status === 'dispatching' || item.status === 'error';
   const showExpired = item.status === 'pending' && Boolean(item.expired);
   const isExpanded = state.expandedMsgIds.has(item.msgId);
@@ -432,10 +456,29 @@ function renderInboxCard(item, { compactMode, knownConvs }) {
   else if (item.status === 'error') statusChip = '<span class="badge err">需重试</span>';
 
   const expiredChip = showExpired ? '<span class="badge expired" title="已过 TTL，不再自动唤醒">⌛ 已过期</span>' : '';
-  const targetBadge = item.targetConversationId && isActive
-    ? `<span class="badge chan" title="目标: ${escapeHtml(item.targetConversationId)}">🎯 ${escapeHtml(formatConvLabel(item.targetConversationId, knownConvs))}</span>`
-    : '';
+  const effTarget = item.effectiveTargetId ?? item.targetConversationId ?? '';
+  const routeSrc = item.routeSource || '';
+  let routeBadge = '';
+  if (routeSrc === 'new_topic_auto' && isActive) {
+    routeBadge = '<span class="badge route-new" title="后台将自动新开独立窗口并绑定该话题">✨ 自动开新窗</span>';
+  } else if (effTarget && effTarget !== 'new' && isActive && effTarget !== state.myConversationId && item.targetOnline === false) {
+    const waitLabel = formatConvLabel(effTarget, knownConvs);
+    routeBadge = `<span class="badge expired" title="该目标窗口当前未开侧栏，切过去后自动收信">⏳ 待切窗: ${escapeHtml(waitLabel)}</span>`;
+  } else if (routeSrc === 'topic_route' && effTarget) {
+    const label = effTarget === state.myConversationId ? '📌 本窗' : `📌 ${formatConvLabel(effTarget, knownConvs)}`;
+    routeBadge = `<span class="badge route-pin" title="已按来源话题路由到: ${escapeHtml(effTarget)}">${escapeHtml(label)}</span>`;
+  } else if (effTarget && isActive && !compactMode) {
+    routeBadge = `<span class="badge chan" title="目标: ${escapeHtml(effTarget)}">🎯 ${escapeHtml(formatConvLabel(effTarget, knownConvs))}</span>`;
+  }
   const replyHint = !isActive && item.expectReply && item.repliedAt ? ' · ↩ 已回信' : '';
+
+  const boundRoute = item.sourceTopicId ? topicRoutes?.[item.sourceTopicId] : null;
+  const boundToMe = Boolean(boundRoute?.conversationId && state.myConversationId && boundRoute.conversationId === state.myConversationId);
+  const topicBindBtnHtml = item.sourceTopicId && state.myConversationId
+    ? (boundToMe
+      ? `<button class="btn mini-btn" data-unbind-topic="${escapeHtml(item.sourceTopicId)}" type="button" title="解除该 VCP 话题与本窗的绑定">🔓 解绑话题</button>`
+      : `<button class="btn mini-btn" data-bind-topic="${escapeHtml(item.sourceTopicId)}" data-bind-topic-title="${escapeHtml(item.title || '')}" type="button" title="将此 VCP 话题后续来信固定路由到本窗">📌 绑本窗</button>`)
+    : '';
 
   const showQuickButtons = isActive || isExpanded;
   const primaryBtnLabel = item.status === 'sent' ? '🔁 重发' : '📨 转交';
@@ -452,6 +495,7 @@ function renderInboxCard(item, { compactMode, knownConvs }) {
 
   const moreActionsHtml = isActive && menuOpen
     ? `<div class="more-actions">
+        ${topicBindBtnHtml}
         <button class="btn mini-btn" data-inbox-read="${escapeHtml(item.msgId)}" type="button">✓ 标已读</button>
         <button class="btn mini-btn" data-inbox-hide="${escapeHtml(item.msgId)}" type="button">× 隐藏</button>
       </div>`
@@ -466,7 +510,7 @@ function renderInboxCard(item, { compactMode, knownConvs }) {
           <span title="${formatClock(item.ts)}">${escapeHtml(relTime)}${escapeHtml(replyHint)}</span>
           ${statusChip}
           ${expiredChip}
-          ${compactMode ? '' : targetBadge}
+          ${routeBadge}
         </div>
         ${actionControls}
       </div>
@@ -477,26 +521,43 @@ function renderInboxCard(item, { compactMode, knownConvs }) {
         <div class="inbox-body">${escapeHtml(item.body)}</div>
         <div class="inbox-foot">
           <span class="feed-id">${escapeHtml(item.sourceTopicId || item.msgId)}</span>
-          ${isActive ? `<div class="btn-group">
-            <button class="btn mini-btn" data-inbox-read="${escapeHtml(item.msgId)}" type="button">✓ 标已读</button>
-            <button class="btn mini-btn" data-inbox-hide="${escapeHtml(item.msgId)}" type="button">× 隐藏</button>
-          </div>` : ''}
+          <div class="btn-group">
+            ${topicBindBtnHtml}
+            ${isActive ? `<button class="btn mini-btn" data-inbox-read="${escapeHtml(item.msgId)}" type="button">✓ 标已读</button>
+            <button class="btn mini-btn" data-inbox-hide="${escapeHtml(item.msgId)}" type="button">× 隐藏</button>` : ''}
+          </div>
         </div>
       </div>
     </div>`;
 }
 
+function savePaneBinding(id, title) {
+  try {
+    window.name = id ? `vcp_pane:${JSON.stringify({ id, title: title || '' })}` : '';
+  } catch {}
+}
+
+function loadPaneBinding() {
+  try {
+    if (typeof window.name === 'string' && window.name.startsWith('vcp_pane:')) {
+      const parsed = JSON.parse(window.name.slice('vcp_pane:'.length));
+      if (parsed?.id && typeof parsed.id === 'string') {
+        return { id: parsed.id, title: String(parsed.title || '') };
+      }
+    }
+  } catch {}
+  return { id: '', title: '' };
+}
+
 function resolveCurrentCandidate(inbox) {
   const knownConvs = Array.isArray(inbox?.knownConversations) ? inbox.knownConversations : [];
   const id = state.myConversationId
-    || inbox?.lastActiveConversationId
-    || knownConvs[0]?.id
+    || inbox?.defaultConversationId
     || '';
   if (!id) return { id: '', title: '' };
   const match = knownConvs.find((c) => c.id === id);
   const title = (id === state.myConversationId ? state.myConversationTitle : '')
     || match?.title
-    || (id === inbox?.lastActiveConversationId ? inbox?.lastActiveConversationTitle : '')
     || id.slice(0, 8);
   return { id, title };
 }
@@ -577,6 +638,20 @@ function renderInbox(inbox) {
     els.btnAutoForward.classList.toggle('toggle-on', autoOn);
   }
 
+  const newWindowPolicy = inbox.newTopicPolicy === 'new_window';
+  if (els.btnNewTopicPolicy) {
+    els.btnNewTopicPolicy.textContent = newWindowPolicy ? '✨ 新话题: 开新窗' : '🌱 新话题: 默认窗';
+    els.btnNewTopicPolicy.classList.toggle('toggle-on', newWindowPolicy);
+  }
+  if (els.btnPaneNewTopicPolicy) {
+    els.btnPaneNewTopicPolicy.textContent = newWindowPolicy ? '✨ 开新窗' : '🌱 默认窗';
+    els.btnPaneNewTopicPolicy.classList.toggle('toggle-on', newWindowPolicy);
+  }
+
+  const topicRoutes = inbox.topicRoutes || {};
+  renderTopicRoutesBar(els.fullTopicRoutes, topicRoutes, knownConvs);
+  renderTopicRoutesBar(els.paneTopicRoutes, topicRoutes, knownConvs);
+
   const unread = Number(inbox.unreadCount || 0);
   if (els.inboxUnreadPill) {
     els.inboxUnreadPill.hidden = unread <= 0;
@@ -586,22 +661,32 @@ function renderInbox(inbox) {
   if (els.paneRouteStrip && els.paneRouteText) {
     const candidate = resolveCurrentCandidate(inbox);
     const matchedAndLocked = Boolean(isLocked && defaultId && state.myConversationId === defaultId);
-    els.paneRouteStrip.classList.toggle('ok', matchedAndLocked);
-    els.paneRouteStrip.classList.toggle('warn', !matchedAndLocked);
+    const isBoundNonDefault = Boolean(state.myConversationId && defaultId && state.myConversationId !== defaultId);
+    els.paneRouteStrip.classList.toggle('ok', matchedAndLocked || isBoundNonDefault);
+    els.paneRouteStrip.classList.toggle('warn', !matchedAndLocked && !isBoundNonDefault);
     if (matchedAndLocked) {
-      els.paneRouteText.textContent = `📍 本窗 ✅ 命中默认 · 未读 ${unread}`;
+      const modeTag = newWindowPolicy ? ' · ✨开新窗' : '';
+      els.paneRouteText.textContent = `📍 本窗 ✅ 默认收信${modeTag} · 未读 ${unread}`;
       if (els.btnPaneBindQuick) els.btnPaneBindQuick.hidden = true;
+    } else if (isBoundNonDefault) {
+      const myLabel = state.myConversationTitle || formatConvLabel(state.myConversationId, knownConvs);
+      els.paneRouteText.textContent = `📍 本窗: ${myLabel} (收专属话题) · 未读 ${unread}`;
+      if (els.btnPaneBindQuick) {
+        els.btnPaneBindQuick.hidden = false;
+        els.btnPaneBindQuick.textContent = '设为默认';
+        els.btnPaneBindQuick.title = `将「${myLabel}」切换为全局默认收信窗并锁定`;
+      }
     } else {
       const stateText = !state.myConversationId
-        ? (candidate.id ? `当前: ${candidate.title}` : '本窗未绑定')
-        : (!defaultId ? '未设默认窗' : (!isLocked ? '默认未锁定' : '非默认收信窗'));
+        ? (defaultId ? '本窗未认领（点选归属）' : '本窗未绑定')
+        : (!defaultId ? '未设默认窗' : '默认未锁定');
       els.paneRouteText.textContent = `📍 ${stateText} · 未读 ${unread}`;
       if (els.btnPaneBindQuick) {
         els.btnPaneBindQuick.hidden = !candidate.id;
-        els.btnPaneBindQuick.textContent = '设为本窗';
-        els.btnPaneBindQuick.title = candidate.id
-          ? `将当前话题「${candidate.title}」设为默认收信窗并锁定`
-          : '选择本窗会话';
+        els.btnPaneBindQuick.textContent = !state.myConversationId && defaultId ? `我是 ${candidate.title}` : '设为本窗';
+        els.btnPaneBindQuick.title = !state.myConversationId && defaultId
+          ? `确认本窗为默认收信窗「${candidate.title}」并立即开启自动收信`
+          : (candidate.id ? `将「${candidate.title}」设为默认收信窗并锁定` : '选择本窗会话');
       }
     }
     if (els.paneUnreadPill) {
@@ -652,7 +737,7 @@ function renderInbox(inbox) {
 
   const chunks = [];
   for (const it of activeItems) {
-    chunks.push(renderInboxCard(it, { compactMode, knownConvs }));
+    chunks.push(renderInboxCard(it, { compactMode, knownConvs, topicRoutes }));
   }
   if (processedItems.length > 0) {
     if (compactMode) {
@@ -662,7 +747,7 @@ function renderInbox(inbox) {
     }
     if (processedOpen) {
       for (const it of processedItems) {
-        chunks.push(renderInboxCard(it, { compactMode, knownConvs }));
+        chunks.push(renderInboxCard(it, { compactMode, knownConvs, topicRoutes }));
       }
     }
   }
@@ -691,6 +776,9 @@ async function dispatchInboxItem(item, isAuto) {
     }
     if (!beginData?.actionResult?.allowed) return;
 
+    const effTarget = item.effectiveTargetId ?? item.targetConversationId ?? '';
+    const sendAsNew = isAuto ? (effTarget === 'new') : (item.targetConversationId === 'new');
+
     let ok = false;
     let errorText = '';
     let newConvId = '';
@@ -699,7 +787,7 @@ async function dispatchInboxItem(item, isAuto) {
         role: 'user',
         content: [{ type: 'text', text: item.formattedPrompt }],
       };
-      if (item.targetConversationId === 'new') {
+      if (sendAsNew) {
         msgPayload._meta = { 'com.google.antigravity/message': { target: 'new' } };
       }
       const sendRes = await appInstance.sendMessage(msgPayload);
@@ -719,7 +807,9 @@ async function dispatchInboxItem(item, isAuto) {
         ok,
         errorText,
         deliveredConversationId: newConvId || state.myConversationId || '',
-        deliveredConversationTitle: newConvId ? '(新建会话)' : (state.myConversationTitle || ''),
+        deliveredConversationTitle: newConvId ? `[VCP] ${item.title || newConvId.slice(0, 8)}` : (state.myConversationTitle || ''),
+        createdNew: Boolean(sendAsNew && newConvId),
+        topicTitle: item.title || '',
       },
     });
     if (finRes?.structuredContent?.snapshot) {
@@ -737,8 +827,9 @@ function maybeAutoForward(inbox) {
   const items = Array.isArray(inbox.items) ? inbox.items : [];
   const pending = [...items].reverse().find((it) => {
     if (it.status !== 'pending' || it.autoWake === false || it.expired) return false;
-    const reqTarget = it.targetConversationId || '';
+    const reqTarget = it.effectiveTargetId ?? it.targetConversationId ?? '';
     if (reqTarget === 'new') {
+      if (inbox.backendAutoSpawnReady) return false;
       return Boolean(inbox.defaultConversationId && state.myConversationId === inbox.defaultConversationId);
     }
     if (reqTarget) {
@@ -770,6 +861,14 @@ function renderCompactTimelineRow(item) {
 
 function renderSnapshot(snap) {
   if (!snap) return;
+  if (snap.paneIdentity?.conversationId && snap.paneIdentity.conversationId !== state.myConversationId) {
+    state.myConversationId = snap.paneIdentity.conversationId;
+    state.myConversationTitle = snap.paneIdentity.conversationTitle || state.myConversationTitle;
+    savePaneBinding(state.myConversationId, state.myConversationTitle);
+    state.lastRoutePillsSig = '';
+  } else if (snap.paneIdentity?.conversationTitle && snap.paneIdentity.conversationId === state.myConversationId && !state.myConversationTitle) {
+    state.myConversationTitle = snap.paneIdentity.conversationTitle;
+  }
   state.snapshot = snap;
   state.heroState = snap.heroState || 'idle';
   syncHeroStateAppearance();
@@ -974,7 +1073,9 @@ async function runPoll(app, action = 'poll') {
   if (!app || state.pollInFlight) return;
   state.pollInFlight = true;
   try {
-    const res = await app.callServerTool({ name: 'vcp_status_poll', arguments: { action } });
+    const args = { action };
+    if (state.myConversationId) args.conversationId = state.myConversationId;
+    const res = await app.callServerTool({ name: 'vcp_status_poll', arguments: args });
     if (res?.structuredContent) renderSnapshot(res.structuredContent);
   } catch (err) {
     console.warn('[vcp-status-app] poll error:', err);
@@ -1006,6 +1107,7 @@ function handleBindConversation(id) {
   const match = known.find((c) => c.id === id);
   state.myConversationId = id;
   state.myConversationTitle = match?.title || '';
+  savePaneBinding(state.myConversationId, state.myConversationTitle);
   state.confirmDefaultSwitchUntil = 0;
   state.lastRoutePillsSig = '';
   if (state.snapshot?.inbox) {
@@ -1014,13 +1116,14 @@ function handleBindConversation(id) {
   }
 }
 
-const appInstance = new App({ name: 'VCP 状态监控', version: '1.1.0' }, {});
+const appInstance = new App({ name: 'VCP 状态监控', version: '2.1.0' }, {});
 appInstance.ontoolinput = () => {};
 appInstance.ontoolresult = (result) => {
   const pid = result?.structuredContent?.paneIdentity;
   if (pid?.conversationId) {
     state.myConversationId = pid.conversationId;
     state.myConversationTitle = pid.conversationTitle || state.myConversationTitle;
+    savePaneBinding(state.myConversationId, state.myConversationTitle);
   }
   if (result?.structuredContent) renderSnapshot(result.structuredContent);
 };
@@ -1099,6 +1202,7 @@ els.btnPaneBindQuick?.addEventListener('click', async (e) => {
     }
     state.myConversationId = target.id;
     state.myConversationTitle = target.title;
+    savePaneBinding(target.id, target.title);
     state.lastRoutePillsSig = '';
     const res = await appInstance.callServerTool({
       name: 'vcp_inbox_action',
@@ -1119,6 +1223,49 @@ els.btnPaneBindQuick?.addEventListener('click', async (e) => {
     btn.textContent = '设为本窗';
   }
 });
+
+async function toggleNewTopicPolicy() {
+  const cur = state.snapshot?.inbox?.newTopicPolicy === 'new_window' ? 'new_window' : 'default';
+  const next = cur === 'new_window' ? 'default' : 'new_window';
+  const res = await appInstance.callServerTool({
+    name: 'vcp_inbox_action',
+    arguments: { action: 'set_new_topic_policy', policy: next },
+  });
+  if (res?.structuredContent?.snapshot) renderSnapshot(res.structuredContent.snapshot);
+}
+
+async function handleSetTopicRoute({ topicId, conversationId = '', conversationTitle = '', topicTitle = '' }) {
+  if (!topicId) return;
+  const res = await appInstance.callServerTool({
+    name: 'vcp_inbox_action',
+    arguments: {
+      action: 'set_topic_route',
+      topicId,
+      conversationId,
+      conversationTitle,
+      topicTitle,
+    },
+  });
+  if (res?.structuredContent?.snapshot) renderSnapshot(res.structuredContent.snapshot);
+}
+
+els.btnNewTopicPolicy?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleNewTopicPolicy();
+});
+els.btnPaneNewTopicPolicy?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleNewTopicPolicy();
+});
+
+for (const bar of [els.fullTopicRoutes, els.paneTopicRoutes]) {
+  bar?.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('button[data-unbind-topic]');
+    if (!delBtn) return;
+    e.stopPropagation();
+    handleSetTopicRoute({ topicId: delBtn.dataset.unbindTopic || '', conversationId: '' });
+  });
+}
 
 els.btnAutoForward.addEventListener('click', async () => {
   const cur = Boolean(state.snapshot?.inbox?.autoForward ?? true);
@@ -1266,6 +1413,27 @@ els.inboxList.addEventListener('click', async (e) => {
     if (state.snapshot?.inbox) renderInbox(state.snapshot.inbox);
     return;
   }
+  const bindTopicBtn = e.target.closest('button[data-bind-topic]');
+  if (bindTopicBtn) {
+    e.stopPropagation();
+    if (!state.myConversationId) return;
+    await handleSetTopicRoute({
+      topicId: bindTopicBtn.dataset.bindTopic || '',
+      conversationId: state.myConversationId,
+      conversationTitle: state.myConversationTitle || '',
+      topicTitle: bindTopicBtn.dataset.bindTopicTitle || '',
+    });
+    return;
+  }
+  const unbindTopicBtn = e.target.closest('button[data-unbind-topic]');
+  if (unbindTopicBtn) {
+    e.stopPropagation();
+    await handleSetTopicRoute({
+      topicId: unbindTopicBtn.dataset.unbindTopic || '',
+      conversationId: '',
+    });
+    return;
+  }
   const sendBtn = e.target.closest('button[data-inbox-send]');
   if (sendBtn) {
     e.stopPropagation();
@@ -1334,6 +1502,13 @@ els.previewBar?.addEventListener('click', (e) => {
     if (hostConvId && !state.myConversationId) {
       state.myConversationId = hostConvId;
       state.myConversationTitle = ctx?.conversation?.annotations?.title || ctx?.conversation?.title || '';
+      savePaneBinding(state.myConversationId, state.myConversationTitle);
+    } else if (!state.myConversationId) {
+      const saved = loadPaneBinding();
+      if (saved.id) {
+        state.myConversationId = saved.id;
+        state.myConversationTitle = saved.title;
+      }
     }
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);

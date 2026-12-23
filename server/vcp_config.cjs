@@ -23,6 +23,29 @@ function parseCsvList(raw) {
   return [...new Set(String(raw || '').split(',').map((s) => s.trim()).filter(Boolean))];
 }
 
+function sanitizeHookRoutes(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length && out.length < 20; i += 1) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const pathPattern = String(entry.pathPattern || '').trim();
+    const queryPattern = String(entry.queryPattern || '').trim();
+    if (!pathPattern && !queryPattern) continue;
+    const id = String(entry.id || `route_${out.length + 1}`).trim() || `route_${out.length + 1}`;
+    const label = String(entry.label || id).trim() || id;
+    out.push({
+      id,
+      label,
+      pathPattern,
+      queryPattern,
+      diaries: cleanStringList(entry.diaries),
+      coreTags: cleanStringList(entry.coreTags),
+    });
+  }
+  return out;
+}
+
 function readEnvValueFromFile(filePath, key) {
   if (!filePath || !fs.existsSync(filePath)) return '';
   try {
@@ -149,6 +172,19 @@ function readUserConfig() {
   const activityFile = path.resolve(
     process.env.VCP_ACTIVITY_FILE || fileCfg.activityFile || path.join(bridgeHome, 'activity.jsonl')
   );
+  const activePersonaFile = path.resolve(
+    process.env.VCP_ACTIVE_PERSONA_FILE || fileCfg.activePersonaFile || path.join(bridgeHome, 'active_persona.json')
+  );
+  const timelineAgent = String(
+    process.env.VCP_TIMELINE_AGENT || fileCfg.timelineAgent || ''
+  ).trim();
+  const vcpToolBridgeWsUrl = String(
+    process.env.VCP_TOOL_BRIDGE_WS_URL || fileCfg.vcpToolBridgeWsUrl || ''
+  ).trim();
+  const vcpToolBridgeKey = String(
+    process.env.VCP_TOOL_BRIDGE_KEY || process.env.VCP_KEY || fileCfg.vcpToolBridgeKey || ''
+  ).trim();
+  const hookRoutes = sanitizeHookRoutes(fileCfg.hookRoutes);
 
   return {
     bridgeHome,
@@ -173,6 +209,11 @@ function readUserConfig() {
     inboxDir,
     hookConfigPath,
     activityFile,
+    activePersonaFile,
+    timelineAgent,
+    vcpToolBridgeWsUrl,
+    vcpToolBridgeKey,
+    hookRoutes,
   };
 }
 

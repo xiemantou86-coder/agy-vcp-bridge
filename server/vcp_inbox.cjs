@@ -9,6 +9,60 @@ const WINDOW_MS = 5 * 60 * 1000;
 const MAX_AUTO_PER_WINDOW = 4;
 const DEFAULT_AUTO_WAKE_TTL_SEC = 1800;
 const CACHE_FALLBACK_MS = 10 * 1000;
+const MAX_TOPIC_ROUTES = 60;
+const PANE_HEARTBEAT_TTL_MS = 6000;
+const WATCH_SPAWN_DEBOUNCE_MS = 250;
+
+function sanitizeNewTopicPolicy(raw) {
+  return raw === 'new_window' ? 'new_window' : 'default';
+}
+
+function sanitizeTopicRoutes(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const topicId = sanitizeMsgId(k);
+    const convId = sanitizeConversationId(v?.conversationId || '');
+    if (!topicId || !convId || convId === 'new') continue;
+    entries.push([
+      topicId,
+      {
+        conversationId: convId,
+        conversationTitle: clampText(v?.conversationTitle || convId.slice(0, 8), 60),
+        topicTitle: clampText(v?.topicTitle || '', 60),
+        updatedAt: Number(v?.updatedAt || 0) || Date.now(),
+      },
+    ]);
+  }
+  entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+  return Object.fromEntries(entries.slice(0, MAX_TOPIC_ROUTES));
+}
+
+function resolveEffectiveTarget(item, cfg = {}) {
+  const explicit = item?.targetConversationId || '';
+  if (explicit === 'new') {
+    return { targetId: 'new', routeSource: 'explicit_new' };
+  }
+  if (explicit && explicit !== cfg?.defaultConversationId) {
+    return { targetId: explicit, routeSource: 'explicit' };
+  }
+  const sourceTopicId = sanitizeMsgId(item?.sourceTopicId || '');
+  const bound = sourceTopicId && cfg?.topicRoutes?.[sourceTopicId];
+  if (bound?.conversationId) {
+    return { targetId: bound.conversationId, routeSource: 'topic_route' };
+  }
+  if (
+    cfg?.newTopicPolicy === 'new_window'
+    && sourceTopicId
+    && (!explicit || explicit === cfg?.defaultConversationId)
+  ) {
+    return { targetId: 'new', routeSource: 'new_topic_auto' };
+  }
+  if (explicit) {
+    return { targetId: explicit, routeSource: 'explicit' };
+  }
+  return { targetId: '', routeSource: cfg?.defaultConversationId ? 'default' : 'unrouted' };
+}
 
 function sanitizeMsgId(raw) {
   if (typeof raw !== 'string') return null;
@@ -60,12 +114,17 @@ function createVcpInbox(options = {}) {
   const configPath = path.join(inboxDir, 'inbox_config.json');
   const topicPathCache = new Map();
   const historyCache = new Map();
+  const paneHeartbeats = new Map();
+  const fetchFn = typeof options.fetchImpl === 'function' ? options.fetchImpl : fetch;
+  const autoSpawnOnWatch = options.autoSpawnOnWatch !== false;
 
   let inboxRev = 1;
   let watchActive = false;
   let cacheDirty = true;
   let itemsCache = null;
   let itemsCacheAt = 0;
+  let autoSpawnInFlight = false;
+  let watchSpawnTimer = null;
   const watchers = [];
 
   function resolveChatSettings() {
@@ -74,6 +133,46 @@ function createVcpInbox(options = {}) {
       chatAppDataDir: options.chatAppDataDir ? path.resolve(options.chatAppDataDir) : liveCfg.chatAppDataDir,
       selfAgentId: String(options.selfAgentId !== undefined ? options.selfAgentId : liveCfg.selfAgentId || '').trim(),
     };
+  }
+
+  function hasAntigravityServerEnv() {
+    const addr = String(options.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+    const csrf = String(options.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+    return Boolean(addr && csrf);
+  }
+
+  function getAntigravityServerCreds() {
+    return {
+      addr: String(options.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '').trim(),
+      csrf: String(options.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim(),
+      projectId: String(options.projectId || process.env.ANTIGRAVITY_PROJECT_ID || '').trim(),
+    };
+  }
+
+  function recordPaneHeartbeat(conversationId, now = Date.now()) {
+    const cleanId = sanitizeConversationId(conversationId);
+    if (!cleanId || cleanId === 'new') return false;
+    paneHeartbeats.set(cleanId, now);
+    return true;
+  }
+
+  function getOnlinePaneIds(now = Date.now()) {
+    const online = [];
+    for (const [id, ts] of paneHeartbeats.entries()) {
+      if (now - ts <= PANE_HEARTBEAT_TTL_MS) online.push(id);
+      else paneHeartbeats.delete(id);
+    }
+    return online;
+  }
+
+  function scheduleWatchAutoSpawn() {
+    if (!autoSpawnOnWatch || !hasAntigravityServerEnv()) return;
+    if (watchSpawnTimer) clearTimeout(watchSpawnTimer);
+    watchSpawnTimer = setTimeout(() => {
+      watchSpawnTimer = null;
+      processPendingNewTopics().catch(() => {});
+    }, WATCH_SPAWN_DEBOUNCE_MS);
+    watchSpawnTimer.unref?.();
   }
 
   function invalidateCache() {
@@ -92,8 +191,10 @@ function createVcpInbox(options = {}) {
     let activeCount = 0;
     for (const dir of [outboxDir, receiptsDir]) {
       try {
+        const isOutbox = dir === outboxDir;
         const w = fs.watch(dir, { persistent: false }, () => {
           invalidateCache();
+          if (isOutbox) scheduleWatchAutoSpawn();
         });
         w.on('error', () => {});
         watchers.push(w);
@@ -104,6 +205,10 @@ function createVcpInbox(options = {}) {
   }
 
   function close() {
+    if (watchSpawnTimer) {
+      clearTimeout(watchSpawnTimer);
+      watchSpawnTimer = null;
+    }
     while (watchers.length > 0) {
       const w = watchers.pop();
       try { w.close(); } catch {}
@@ -134,6 +239,8 @@ function createVcpInbox(options = {}) {
           autoForward: typeof parsed?.autoForward === 'boolean' ? parsed.autoForward : true,
           defaultConversationId: cleanDefId,
           defaultLocked: Boolean(cleanDefId && parsed?.defaultLocked),
+          newTopicPolicy: sanitizeNewTopicPolicy(parsed?.newTopicPolicy),
+          topicRoutes: sanitizeTopicRoutes(parsed?.topicRoutes),
           lastActiveConversationId: cleanLastActiveId,
           lastActiveConversationTitle: lastActiveTitle,
           lastActiveAt: Number(parsed?.lastActiveAt || 0) || null,
@@ -146,6 +253,8 @@ function createVcpInbox(options = {}) {
       autoForward: true,
       defaultConversationId: '',
       defaultLocked: false,
+      newTopicPolicy: 'default',
+      topicRoutes: {},
       lastActiveConversationId: '',
       lastActiveConversationTitle: '',
       lastActiveAt: null,
@@ -253,13 +362,12 @@ function createVcpInbox(options = {}) {
   }
 
   async function syncFromAntigravityServer({ pageSize = 15, timeoutMs = 800 } = {}) {
-    const addr = String(process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
-    const csrf = String(process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+    const { addr, csrf } = getAntigravityServerCreds();
     if (!addr || !csrf) {
       return { ok: false, skipped: true, reason: 'env_unavailable', config: readConfig() };
     }
     try {
-      const res = await fetch(`http://${addr}/product.v1.ConversationService/ListConversations`, {
+      const res = await fetchFn(`http://${addr}/product.v1.ConversationService/ListConversations`, {
         method: 'POST',
         redirect: 'error',
         headers: {
@@ -342,6 +450,132 @@ function createVcpInbox(options = {}) {
       updatedAt: Date.now(),
     });
     return { ok: true, defaultLocked: nextLocked, config: next };
+  }
+
+  function setNewTopicPolicy(policy) {
+    const cur = readConfig();
+    const nextPolicy = sanitizeNewTopicPolicy(policy);
+    const next = writeConfig({
+      ...cur,
+      newTopicPolicy: nextPolicy,
+      updatedAt: Date.now(),
+    });
+    return { ok: true, newTopicPolicy: nextPolicy, config: next };
+  }
+
+  function setTopicRoute({ topicId, conversationId = '', conversationTitle = '', topicTitle = '' } = {}) {
+    const cleanTopicId = sanitizeMsgId(topicId);
+    if (!cleanTopicId) return { ok: false, reason: 'invalid_topic_id', config: readConfig() };
+    const cur = readConfig();
+    const nextRoutes = { ...(cur.topicRoutes || {}) };
+    const rawConv = String(conversationId || '').trim();
+    if (!rawConv) {
+      delete nextRoutes[cleanTopicId];
+      const next = writeConfig({
+        ...cur,
+        topicRoutes: sanitizeTopicRoutes(nextRoutes),
+        updatedAt: Date.now(),
+      });
+      return { ok: true, removed: true, topicId: cleanTopicId, config: next };
+    }
+    const cleanConvId = sanitizeConversationId(rawConv);
+    if (!cleanConvId || cleanConvId === 'new') {
+      return { ok: false, reason: 'invalid_conversation_id', config: cur };
+    }
+    const knownMatch = (cur.knownConversations || []).find((c) => c.id === cleanConvId);
+    const resolvedTitle = clampText(conversationTitle || knownMatch?.title || cleanConvId.slice(0, 8), 60);
+    const { list } = upsertKnownList(cur.knownConversations, cleanConvId, resolvedTitle);
+    const prevRoute = nextRoutes[cleanTopicId];
+    nextRoutes[cleanTopicId] = {
+      conversationId: cleanConvId,
+      conversationTitle: resolvedTitle,
+      topicTitle: clampText(topicTitle || prevRoute?.topicTitle || '', 60),
+      updatedAt: Date.now(),
+    };
+    const next = writeConfig({
+      ...cur,
+      knownConversations: list,
+      topicRoutes: sanitizeTopicRoutes(nextRoutes),
+      updatedAt: Date.now(),
+    });
+    return { ok: true, topicId: cleanTopicId, conversationId: cleanConvId, config: next };
+  }
+
+  async function renameConversationOnServer(conversationId, title, { timeoutMs = 800 } = {}) {
+    const cleanId = sanitizeConversationId(conversationId);
+    const cleanTitle = clampText(title || '', 60);
+    const { addr, csrf } = getAntigravityServerCreds();
+    if (!cleanId || cleanId === 'new' || !cleanTitle || !addr || !csrf) {
+      return { ok: false, skipped: true };
+    }
+    try {
+      const res = await fetchFn(`http://${addr}/product.v1.ConversationService/UpdateConversation`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+        },
+        body: JSON.stringify({
+          conversationId: cleanId,
+          annotations: { title: cleanTitle },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return { ok: res.ok, status: res.status };
+    } catch {
+      return { ok: false, reason: 'fetch_failed' };
+    }
+  }
+
+  async function createConversationOnServer({
+    title = '',
+    promptText = '',
+    tags = ['vcp-inbox'],
+    model = '',
+    projectId = '',
+    timeoutMs = 5000,
+  } = {}) {
+    const { addr, csrf, projectId: defaultProjectId } = getAntigravityServerCreds();
+    if (!addr || !csrf) return { ok: false, skipped: true, error: 'env_unavailable' };
+    const cleanPrompt = String(promptText || '').trim();
+    if (!cleanPrompt) return { ok: false, error: 'empty_prompt' };
+
+    const body = {
+      title: clampText(title || 'VCP 新话题', 60),
+      tags: Array.isArray(tags) ? [...new Set(tags.map((t) => clampText(t, 48)).filter(Boolean))].slice(0, 6) : ['vcp-inbox'],
+      prompt: [{ text: cleanPrompt }],
+    };
+    const finalProjectId = String(projectId || defaultProjectId || '').trim();
+    if (finalProjectId) body.projectId = finalProjectId;
+    const finalModel = String(model || process.env.VCP_NEW_TOPIC_MODEL || '').trim();
+    if (finalModel) body.model = finalModel;
+
+    try {
+      const res = await fetchFn(`http://${addr}/product.v1.ConversationService/CreateConversation`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        return { ok: false, error: `CreateConversation HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const conversationId = sanitizeConversationId(data?.conversation?.id || '');
+      if (!conversationId || conversationId === 'new') {
+        return { ok: false, error: 'CreateConversation missing conversation.id' };
+      }
+      return { ok: true, conversationId, title: body.title };
+    } catch (err) {
+      return { ok: false, error: err?.name === 'TimeoutError' ? 'CreateConversation 超时' : (err?.message || 'CreateConversation 异常') };
+    }
   }
 
   function readReceipt(msgId) {
@@ -602,7 +836,13 @@ function createVcpInbox(options = {}) {
     return { recentAutoCount, cooldownRemainingMs, rateLimited, maxAutoPerWindow: MAX_AUTO_PER_WINDOW };
   }
 
-  function beginDispatch({ msgId, isAuto = false, callerConversationId = '', callerConversationTitle = '' } = {}) {
+  function beginDispatch({
+    msgId,
+    isAuto = false,
+    callerConversationId = '',
+    callerConversationTitle = '',
+    isBackendSpawn = false,
+  } = {}) {
     const id = sanitizeMsgId(msgId);
     if (!id) return { allowed: false, reason: 'invalid_msg_id' };
     invalidateCache();
@@ -627,13 +867,14 @@ function createVcpInbox(options = {}) {
       if (target.status !== 'pending') return { allowed: false, reason: 'already_processed' };
       if (target.autoWake === false || target.expired) return { allowed: false, reason: 'auto_wake_skipped' };
 
-      if (target.targetConversationId === 'new') {
-        if (!cfg.defaultConversationId || callerId !== cfg.defaultConversationId) {
+      const eff = resolveEffectiveTarget(target, cfg);
+      if (eff.targetId === 'new') {
+        if (!isBackendSpawn && (!cfg.defaultConversationId || callerId !== cfg.defaultConversationId)) {
           return { allowed: false, reason: 'target_conversation_mismatch', requiredTarget: cfg.defaultConversationId || '' };
         }
-      } else if (target.targetConversationId) {
-        if (!callerId || callerId !== target.targetConversationId) {
-          return { allowed: false, reason: 'target_conversation_mismatch', requiredTarget: target.targetConversationId };
+      } else if (eff.targetId) {
+        if (!callerId || callerId !== eff.targetId) {
+          return { allowed: false, reason: 'target_conversation_mismatch', requiredTarget: eff.targetId };
         }
       } else {
         if (!(cfg.defaultLocked === true && cfg.defaultConversationId && callerId === cfg.defaultConversationId)) {
@@ -662,14 +903,32 @@ function createVcpInbox(options = {}) {
     return { allowed: true, msgId: id };
   }
 
-  function finishDispatch({ msgId, ok = true, errorText = '', deliveredConversationId = '', deliveredConversationTitle = '' } = {}) {
+  function finishDispatch({
+    msgId,
+    ok = true,
+    errorText = '',
+    deliveredConversationId = '',
+    deliveredConversationTitle = '',
+    createdNew = false,
+    topicTitle = '',
+  } = {}) {
     const id = sanitizeMsgId(msgId);
     if (!id) return { ok: false };
     const now = Date.now();
     const prev = readReceipt(id) || {};
+    const item = listAllItems().find((it) => it.msgId === id) || null;
+    const sourceTopicId = sanitizeMsgId(item?.sourceTopicId || '');
+    const resolvedTopicTitle = clampText(topicTitle || item?.title || '', 60);
     const cleanDelivId = sanitizeConversationId(deliveredConversationId);
     const finalDelivId = (cleanDelivId && cleanDelivId !== 'new' ? cleanDelivId : '') || prev.deliveredConversationId || null;
-    const finalDelivTitle = clampText(deliveredConversationTitle || '', 60) || prev.deliveredConversationTitle || null;
+    let finalDelivTitle = clampText(deliveredConversationTitle || '', 60) || prev.deliveredConversationTitle || null;
+    let autoRenameTitle = '';
+
+    if (ok && finalDelivId && createdNew) {
+      autoRenameTitle = clampText(`[VCP] ${resolvedTopicTitle || finalDelivId.slice(0, 8)}`, 48);
+      finalDelivTitle = autoRenameTitle;
+    }
+
     writeReceipt(id, {
       status: ok ? 'sent' : 'error',
       attempts: Number(prev.attempts || 1),
@@ -683,7 +942,69 @@ function createVcpInbox(options = {}) {
       repliedAt: prev.repliedAt || null,
       replyMessageId: prev.replyMessageId || null,
     });
-    return { ok: true, status: ok ? 'sent' : 'error' };
+
+    if (ok && finalDelivId) {
+      if (createdNew) {
+        registerConversation({ conversationId: finalDelivId, conversationTitle: finalDelivTitle });
+        if (sourceTopicId) {
+          setTopicRoute({
+            topicId: sourceTopicId,
+            conversationId: finalDelivId,
+            conversationTitle: finalDelivTitle,
+            topicTitle: resolvedTopicTitle,
+          });
+        }
+      } else if (!prev.autoForwarded && sourceTopicId) {
+        setTopicRoute({
+          topicId: sourceTopicId,
+          conversationId: finalDelivId,
+          conversationTitle: finalDelivTitle || '',
+          topicTitle: resolvedTopicTitle,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      status: ok ? 'sent' : 'error',
+      deliveredConversationId: finalDelivId,
+      autoRenameTitle,
+    };
+  }
+
+  function confirmDeliveryFromHook({
+    msgId,
+    sourceTopicId = '',
+    conversationId = '',
+    conversationTitle = '',
+  } = {}) {
+    const id = sanitizeMsgId(msgId);
+    const cleanConvId = sanitizeConversationId(conversationId);
+    if (!id || !cleanConvId || cleanConvId === 'new') return { ok: false };
+    const prev = readReceipt(id);
+    if (!prev) return { ok: false };
+    const cleanTitle = clampText(conversationTitle || '', 60);
+    let updated = false;
+    if (!prev.deliveredConversationId) {
+      writeReceipt(id, {
+        ...prev,
+        deliveredConversationId: cleanConvId,
+        deliveredConversationTitle: cleanTitle || prev.deliveredConversationTitle || null,
+      });
+      updated = true;
+    }
+    const cleanTopicId = sanitizeMsgId(sourceTopicId || '');
+    if (cleanTopicId && !prev.autoForwarded) {
+      const item = listAllItems().find((it) => it.msgId === id) || null;
+      setTopicRoute({
+        topicId: cleanTopicId,
+        conversationId: cleanConvId,
+        conversationTitle: cleanTitle,
+        topicTitle: item?.title || '',
+      });
+      updated = true;
+    }
+    return { ok: true, updated };
   }
 
   function markRead({ msgId } = {}) {
@@ -708,10 +1029,91 @@ function createVcpInbox(options = {}) {
     return { ok: true };
   }
 
+  async function processPendingNewTopics() {
+    if (autoSpawnInFlight) return { ok: true, spawned: false, reason: 'in_flight' };
+    if (!hasAntigravityServerEnv()) return { ok: false, spawned: false, reason: 'env_unavailable' };
+    const cfg = readConfig();
+    if (!cfg.autoForward) return { ok: true, spawned: false, reason: 'auto_forward_disabled' };
+    const brakes = computeBrakes(Date.now());
+    if (brakes.rateLimited || brakes.cooldownRemainingMs > 0) {
+      return { ok: true, spawned: false, reason: brakes.rateLimited ? 'rate_limited' : 'cooldown' };
+    }
+
+    invalidateCache();
+    const items = listAllItems();
+    const candidate = [...items].reverse().find((it) => {
+      if (it.status !== 'pending' || it.autoWake === false || it.expired) return false;
+      const eff = resolveEffectiveTarget(it, cfg);
+      return eff.targetId === 'new';
+    });
+    if (!candidate) return { ok: true, spawned: false, reason: 'none' };
+
+    autoSpawnInFlight = true;
+    try {
+      const claim = beginDispatch({
+        msgId: candidate.msgId,
+        isAuto: true,
+        isBackendSpawn: true,
+      });
+      if (!claim.allowed) {
+        return { ok: true, spawned: false, reason: claim.reason || 'claim_denied' };
+      }
+
+      const autoTitle = clampText(`[VCP] ${candidate.title || candidate.msgId}`, 48);
+      const tags = ['vcp-inbox'];
+      if (candidate.sourceTopicId) tags.push(candidate.sourceTopicId);
+      const res = await createConversationOnServer({
+        title: autoTitle,
+        promptText: candidate.formattedPrompt,
+        tags,
+      });
+
+      const ok = Boolean(res.ok && res.conversationId);
+      finishDispatch({
+        msgId: candidate.msgId,
+        ok,
+        errorText: ok ? '' : (res.error || 'CreateConversation 失败'),
+        deliveredConversationId: ok ? res.conversationId : '',
+        deliveredConversationTitle: ok ? autoTitle : '',
+        createdNew: ok,
+        topicTitle: candidate.title || '',
+      });
+      return {
+        ok,
+        spawned: ok,
+        msgId: candidate.msgId,
+        conversationId: res.conversationId || '',
+        title: autoTitle,
+        error: ok ? '' : (res.error || ''),
+      };
+    } finally {
+      autoSpawnInFlight = false;
+    }
+  }
+
   function getSnapshot({ limit = 15 } = {}) {
     const cfg = readConfig();
-    const brakes = computeBrakes(Date.now());
-    const visible = listAllItems().filter((it) => !it.hidden);
+    const now = Date.now();
+    const brakes = computeBrakes(now);
+    const onlinePaneIds = getOnlinePaneIds(now);
+    const onlineSet = new Set(onlinePaneIds);
+    const visible = listAllItems()
+      .filter((it) => !it.hidden)
+      .map((it) => {
+        const eff = resolveEffectiveTarget(it, cfg);
+        let targetOnline = null;
+        if (eff.targetId && eff.targetId !== 'new') {
+          targetOnline = onlineSet.has(eff.targetId);
+        } else if (!eff.targetId && cfg.defaultConversationId) {
+          targetOnline = onlineSet.has(cfg.defaultConversationId);
+        }
+        return {
+          ...it,
+          effectiveTargetId: eff.targetId,
+          routeSource: eff.routeSource,
+          targetOnline,
+        };
+      });
     const unreadCount = visible.filter((it) => it.status === 'pending' || it.status === 'error').length;
     return {
       inboxDir: inboxDir.replace(/\\/g, '/'),
@@ -719,6 +1121,10 @@ function createVcpInbox(options = {}) {
       autoForward: cfg.autoForward,
       defaultConversationId: cfg.defaultConversationId || '',
       defaultLocked: cfg.defaultLocked,
+      newTopicPolicy: cfg.newTopicPolicy || 'default',
+      topicRoutes: cfg.topicRoutes || {},
+      backendAutoSpawnReady: hasAntigravityServerEnv(),
+      onlinePaneIds,
       lastActiveConversationId: cfg.lastActiveConversationId || '',
       lastActiveConversationTitle: cfg.lastActiveConversationTitle || '',
       lastActiveAt: cfg.lastActiveAt || null,
@@ -738,6 +1144,13 @@ function createVcpInbox(options = {}) {
     receiptsDir,
     readConfig,
     setAutoForward,
+    setNewTopicPolicy,
+    setTopicRoute,
+    renameConversationOnServer,
+    createConversationOnServer,
+    processPendingNewTopics,
+    recordPaneHeartbeat,
+    getOnlinePaneIds,
     registerConversation,
     recordActiveConversation,
     syncKnownConversations,
@@ -746,6 +1159,7 @@ function createVcpInbox(options = {}) {
     setDefaultLock,
     beginDispatch,
     finishDispatch,
+    confirmDeliveryFromHook,
     markRead,
     hideItem,
     getSnapshot,
@@ -753,4 +1167,4 @@ function createVcpInbox(options = {}) {
   };
 }
 
-module.exports = { createVcpInbox };
+module.exports = { createVcpInbox, resolveEffectiveTarget };

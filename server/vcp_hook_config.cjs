@@ -4,10 +4,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readUserConfig } = require('./vcp_config.cjs');
 
+const PRIVATE_DIARY_RE = /的小本本$/;
+
 function clampInt(val, fallback, min, max) {
   const n = Number.parseInt(val, 10);
   if (!Number.isSafeInteger(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+function clampFloat(val, fallback, min, max) {
+  const n = typeof val === 'number' ? val : Number.parseFloat(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function normalizeRoutingMode(val, fallback = 'auto') {
+  return val === 'auto' || val === 'static' ? val : fallback;
 }
 
 function sanitizeDiaries(list, defaultDiaries, blockedDiaries) {
@@ -16,6 +28,45 @@ function sanitizeDiaries(list, defaultDiaries, blockedDiaries) {
   const cleaned = [...new Set(source.map((s) => String(s || '').trim()).filter((s) => s && !blockedSet.has(s)))];
   if (cleaned.length > 0) return cleaned;
   return (Array.isArray(defaultDiaries) ? defaultDiaries : []).filter((s) => !blockedSet.has(s));
+}
+
+function readActivePersona(filePath, blockedDiaries) {
+  try {
+    const cfg = readUserConfig();
+    const target = path.resolve(filePath || cfg.activePersonaFile);
+    const blockedSet = new Set(Array.isArray(blockedDiaries) ? blockedDiaries : cfg.blockedDiaries);
+    if (fs.existsSync(target)) {
+      const parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const privateDiaries = Array.isArray(parsed.privateDiaries)
+          ? [...new Set(parsed.privateDiaries.map((s) => String(s || '').trim()).filter((s) => s && !blockedSet.has(s)))]
+          : [];
+        return {
+          personaId: String(parsed.personaId || '').trim() || 'default',
+          privateDiaries,
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function resolvePersonaDiaries(baseDiaries, options = {}) {
+  const cfg = readUserConfig();
+  const blockedDiaries = Array.isArray(options.blockedDiaries) ? options.blockedDiaries : cfg.blockedDiaries;
+  const cleaned = sanitizeDiaries(baseDiaries, baseDiaries, blockedDiaries);
+  const sharedDiaries = cleaned.filter((d) => !PRIVATE_DIARY_RE.test(d));
+  const active = readActivePersona(options.activePersonaPath, blockedDiaries);
+  const privateDiaries = active
+    ? active.privateDiaries
+    : cleaned.filter((d) => PRIVATE_DIARY_RE.test(d));
+  const diaries = [...new Set([...sharedDiaries, ...privateDiaries])];
+  return {
+    personaId: active ? active.personaId : null,
+    sharedDiaries,
+    privateDiaries,
+    diaries: diaries.length > 0 ? diaries : cleaned,
+  };
 }
 
 function createHookConfigStore(options = {}) {
@@ -37,12 +88,15 @@ function createHookConfigStore(options = {}) {
     return {
       passiveRecall: true,
       passiveMetaThinking: false,
+      metaThinkingGroup: true,
       associate: false,
+      routingMode: 'auto',
+      minScore: 0,
       k: 5,
-      maxChars: 4200,
-      timeoutMs: 5000,
-      historyMessages: 6,
-      messageChars: 2000,
+      maxChars: 4800,
+      timeoutMs: 12000,
+      historyMessages: 4,
+      messageChars: 800,
       diaries: sanitizeDiaries(defaultDiaries, defaultDiaries, blockedDiaries),
       updatedAt: null,
     };
@@ -55,10 +109,13 @@ function createHookConfigStore(options = {}) {
     return {
       passiveRecall: typeof raw.passiveRecall === 'boolean' ? raw.passiveRecall : def.passiveRecall,
       passiveMetaThinking: typeof raw.passiveMetaThinking === 'boolean' ? raw.passiveMetaThinking : def.passiveMetaThinking,
+      metaThinkingGroup: typeof raw.metaThinkingGroup === 'boolean' ? raw.metaThinkingGroup : def.metaThinkingGroup,
       associate: typeof raw.associate === 'boolean' ? raw.associate : def.associate,
+      routingMode: normalizeRoutingMode(raw.routingMode, def.routingMode),
+      minScore: clampFloat(raw.minScore, def.minScore, 0, 1),
       k: clampInt(raw.k, def.k, 1, 20),
-      maxChars: clampInt(raw.maxChars, def.maxChars, 500, 4500),
-      timeoutMs: clampInt(raw.timeoutMs, def.timeoutMs, 1000, 10000),
+      maxChars: clampInt(raw.maxChars, def.maxChars, 500, 20000),
+      timeoutMs: clampInt(raw.timeoutMs, def.timeoutMs, 1000, 14000),
       historyMessages: clampInt(raw.historyMessages, def.historyMessages, 0, 20),
       messageChars: clampInt(raw.messageChars, def.messageChars, 200, 6000),
       diaries: sanitizeDiaries(hasExplicitDiaries ? raw.diaries : defaultDiaries, defaultDiaries, blockedDiaries),
@@ -105,4 +162,7 @@ function createHookConfigStore(options = {}) {
 
 module.exports = {
   createHookConfigStore,
+  readActivePersona,
+  resolvePersonaDiaries,
+  PRIVATE_DIARY_RE,
 };

@@ -123,7 +123,10 @@ async function buildUi() {
           <span class="section-title">📬 VCP 收件箱</span>
           <span class="inbox-unread-pill" id="inboxUnreadPill" hidden>0 未读</span>
         </div>
-        <button class="btn toggle-on" id="btnAutoForward" type="button">🔔 自动转交: 开</button>
+        <div class="btn-group">
+          <button class="btn" id="btnNewTopicPolicy" type="button" title="切换新 VCP 话题投递策略：进默认窗 / 自动开新窗">🌱 新话题: 默认窗</button>
+          <button class="btn toggle-on" id="btnAutoForward" type="button">🔔 自动转交: 开</button>
+        </div>
       </div>
       <div class="route-status-badge unlocked full-only" id="routeStatusBadge">路由状态加载中…</div>
       <div class="inbox-route-bar full-only">
@@ -133,6 +136,7 @@ async function buildUi() {
         <button class="btn" id="btnSetDefaultConv" type="button" title="将当前绑定会话设为默认收信窗口">⭐ 设为默认</button>
         <button class="btn" id="btnLockDefaultConv" type="button" title="锁定/解锁默认收信窗口，防止副窗误抢">🔓 未锁定</button>
       </div>
+      <div class="topic-routes-bar full-only" id="fullTopicRoutes" hidden></div>
 
       <div class="pane-route-strip pane-only" id="paneRouteStrip" role="button" tabindex="0" title="点击展开/收起本窗路由切换">
         <span class="pane-route-text" id="paneRouteText">📍 路由检测中…</span>
@@ -146,16 +150,18 @@ async function buildUi() {
         <div class="pane-route-tools">
           <div class="btn-group route-pills" id="paneRoutePills"></div>
           <div class="btn-group pane-route-actions">
+            <button class="btn mini-btn" id="btnPaneNewTopicPolicy" type="button" title="切换新 VCP 话题投递策略：进默认窗 / 自动开新窗">🌱 默认窗</button>
             <button class="btn mini-btn" id="btnPaneSyncConvs" type="button" title="从 Antigravity 同步最新对话列表">🔄 刷新</button>
             <button class="btn mini-btn" id="btnPaneAddConvToggle" type="button" title="手动添加或重命名会话绑定">＋ 添加</button>
           </div>
         </div>
+        <div class="topic-routes-bar" id="paneTopicRoutes" hidden></div>
         <form class="pane-add-form" id="paneAddConvForm" hidden>
           <input class="pane-add-input" id="inpPaneConvId" type="text" placeholder="会话 ID（如 8 位前缀或 UUID）" />
           <input class="pane-add-input" id="inpPaneConvTitle" type="text" placeholder="显示名称" />
           <button class="btn mini-btn primary" id="btnPaneAddConvSave" type="submit">保存</button>
         </form>
-        <div class="pane-route-hint">新开对话发首条消息或点刷新会自动同步；默认锁与自动转交请在左侧「VCP 状态监控」完整页调整</div>
+        <div class="pane-route-hint">点某话题卡片的「转交」或「绑本窗」会自动记住分话题路由；开启「开新窗」后全新 VCP 话题自动建独立窗</div>
       </div>
 
       <div class="inbox-notice" id="inboxNotice" hidden></div>

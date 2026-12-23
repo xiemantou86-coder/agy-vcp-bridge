@@ -82,7 +82,15 @@ async function runCheck() {
     configuredDefaultDiaries: hookCfg.diaries,
     passiveRecall: hookCfg.passiveRecall,
     passiveMetaThinking: hookCfg.passiveMetaThinking,
+    metaThinkingGroup: hookCfg.metaThinkingGroup,
+    routingMode: hookCfg.routingMode,
+    minScore: hookCfg.minScore,
     metaThinkingPool: cfg.metaThinkingPool || null,
+    timelineAgent: cfg.timelineAgent || null,
+    hookRoutesCount: cfg.hookRoutes.length,
+    toolBridgeTrustVaultPresent: Boolean(
+      cfg.vcpToolboxDir && fs.existsSync(path.join(cfg.vcpToolboxDir, 'modules', 'localTrustVault.js'))
+    ),
     agentDisplayName: cfg.agentDisplayName,
     defaultMaid: cfg.defaultMaid,
   };
@@ -152,12 +160,13 @@ async function runInteractive() {
     const agentDisplayName = await ask('7. 监控面板显示的助手称呼', cur.agentDisplayName || 'VCP 助手');
     const defaultMaid = await ask('8. DailyNote 写日记默认署名 (maid)', cur.defaultMaid || 'Antigravity');
     const defaultAgentName = await ask('9. VCPChat 默认读取话题的角色名 (可选)', cur.defaultAgentName || '');
+    const timelineAgent = await ask('10. VCPTimeLine 月度时间线角色名 (可选，留空不请求时间线)', cur.timelineAgent || '');
 
     let rivermemoTokenFile = cur.rivermemoTokenFile.replace(/\\/g, '/');
     let generatedGrantLine = '';
     const existingToken = loadRiverMemoToken(cur);
 
-    console.log('\n10. RiverMemo 独立只读令牌配置 (推荐与主 Key 分离):');
+    console.log('\n11. RiverMemo 独立只读令牌配置 (推荐与主 Key 分离):');
     console.log('    [1] 自动生成新的随机只读令牌并保存到数据目录');
     console.log('    [2] 使用已有令牌文件或粘贴已有令牌');
     console.log('    [3] 暂不修改令牌配置');
@@ -200,6 +209,9 @@ async function runInteractive() {
       defaultDiaries,
       blockedDiaries,
       metaThinkingPool,
+      timelineAgent,
+      hookRoutes: cur.hookRoutes || [],
+      activePersonaFile: cur.activePersonaFile.replace(/\\/g, '/'),
       workspaceCoreTags: cur.workspaceCoreTags || {},
       monitorPorts: cur.monitorPorts,
       inboxDir: cur.inboxDir.replace(/\\/g, '/'),
